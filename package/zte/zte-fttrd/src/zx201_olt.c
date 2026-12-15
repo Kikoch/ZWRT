@@ -892,6 +892,14 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 		};
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x14U, ext_burst, 3);
+		/* ITU-T G.984.3 Table 9-1: the OLT must broadcast
+		 * Serial_Number_Request (msg_id = 0x02) to move an ONU from O2 to
+		 * O3.  The Upstream_Overhead/Extended_Burst_Length pair and the
+		 * Alloc-ID 0xfe quiet window only grant upstream time; without an
+		 * explicit request the ONU has nothing to answer and never sends
+		 * Serial_Number_ONU.  Payload is 10 zero bytes (no SN filter). */
+		static const uint8_t sn_request[10] = { 0 };
+		zx201_send_ploamd_repeat(ctx, 0xffU, 0x02U, sn_request, 3);
 		zx201_dba_open_quiet_window(ctx, 0x00feU, true);
 		if (zx201_drain_ploamu(ctx, &mask_changed))
 			active = true;
