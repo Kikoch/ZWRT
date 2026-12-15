@@ -159,7 +159,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	      ZX279132_PPU_PROLOG_SUB_PC &&
  	      ZX279132_PPU_PROLOG_SUB_PC + ZX279132_PPU_PROLOG_SUB_WORDS ==
  	      ZX279132_PPU_PROLOG_STUB_PC &&
-@@ -8644,7 +8652,7 @@
+@@ -8646,7 +8654,7 @@
  static int zx279132_ppu_translate_mcode(struct zx279133_eth *eth,
  					u64 *img, u32 first)
  {
@@ -168,7 +168,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	int ret;
  
  	for (pc = 0; pc < first; pc++) {
-@@ -8655,37 +8663,94 @@
+@@ -8657,37 +8665,94 @@
  			u64 mid = (w >> 16) & 0xffffULL;
  			u64 sdt = (mid >> 5) & 0x7fULL;
  			u64 b29 = (mid >> 4) & 1ULL;
@@ -289,7 +289,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  			}
  		} else if ((w >> 48) == 0x0018 && (w & 0xfffULL) == 0x002ULL &&
  			   (w & BIT_ULL(25))) {
-@@ -8715,8 +8780,8 @@
+@@ -8717,8 +8782,8 @@
  	}
  
  	dev_info(eth->dev,
@@ -300,7 +300,7 @@ Signed-off-by: ZWRT Engineering <dev@zwrt.local>
  	return 0;
  }
  
-@@ -8724,8 +8789,8 @@
+@@ -8726,8 +8791,8 @@
   * ZX279132 PPU hardware does not auto-zero microthread SPRs on cold boot or
   * between packets. Because SPA PORT_FLOW/PKT_TYPE (14-bit), PPU DUP[21:6]
   * (16-bit), CALL (16-bit) and BR (16-bit) all address >= 8192 natively, place

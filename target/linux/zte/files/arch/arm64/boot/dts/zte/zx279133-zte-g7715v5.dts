@@ -2,8 +2,10 @@
 /*
  * Device tree for ZTE ZXHN G7715V5 (ZX279133 + ZX279201 + QCN9224 Wi-Fi 7).
  *
- * Initial phase: RAM-only bring-up with all SPI-NAND partitions marked
- * read-only until U-Boot SecBoot bootm/flash verification completes on device.
+ * Persistent NAND layout: OEM bootloader/calibration partitions (mtd0..mtd5,
+ * 23 MiB) stay read-only; 16 MiB raw FIT kernel (@0x1700000) + 217 MiB shared
+ * linux,ubi (@0x2700000). Dual xHCI (&usb2 @ 0x15008000 + &usb3 @ 0x15010000)
+ * enabled.
  */
 /dts-v1/;
 
@@ -375,33 +377,14 @@
 			};
 
 			partition@1700000 {
-				label = "kernel1";
-				reg = <0x01700000 0x03000000>;
-				read-only;
+				label = "kernel";
+				reg = <0x01700000 0x01000000>;
 			};
 
-			partition@4700000 {
-				label = "kernel2";
-				reg = <0x04700000 0x03000000>;
-				read-only;
-			};
-
-			partition@7700000 {
-				label = "osgi1";
-				reg = <0x07700000 0x02c00000>;
-				read-only;
-			};
-
-			partition@a300000 {
-				label = "osgi2";
-				reg = <0x0a300000 0x02c00000>;
-				read-only;
-			};
-
-			partition@cf00000 {
-				label = "plugin_data";
-				reg = <0x0cf00000 0x03100000>;
-				read-only;
+			partition@2700000 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x02700000 0x0d900000>;
 			};
 		};
 	};
@@ -436,5 +419,13 @@
 };
 
 &xpcs0 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+&usb3 {
 	status = "okay";
 };

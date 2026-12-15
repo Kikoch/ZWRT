@@ -148,7 +148,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  
  	ret = readl_poll_timeout_atomic(eth->pps_base +
  					ZX279133_PPU_BLOCK_RDY,
-@@ -8148,6 +8196,80 @@
+@@ -8150,6 +8198,80 @@
  	return 0;
  }
  
@@ -229,7 +229,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  static int zx279133_ppu_usb_d22_prepare(struct zx279133_eth *eth,
  					const struct firmware *fw)
  {
-@@ -8223,6 +8345,7 @@
+@@ -8225,6 +8347,7 @@
  	int ret;
  
  	WRITE_ONCE(eth->ppu_firmware_crc32, 0);
@@ -237,7 +237,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_usb_d22_loaded = false;
  	WRITE_ONCE(eth->vid_key_active, false);
  	WRITE_ONCE(eth->ipv6_vid_key_active, false);
-@@ -8381,6 +8504,11 @@
+@@ -8383,6 +8506,11 @@
  			goto out_gate;
  		if (eth->zx201_tagging) {
  			ret = zx279133_ppu_companion_prepare(eth, fw);
@@ -249,7 +249,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  			if (ret)
  				goto out_gate;
  		}
-@@ -8484,6 +8612,8 @@
+@@ -8486,6 +8614,8 @@
  	}
  
  out_gate:
@@ -258,7 +258,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	zx279133_pps_agclk_put(eth, agclk);
  	release_firmware(fw);
  	return ret;
-@@ -8502,6 +8632,7 @@
+@@ -8504,6 +8634,7 @@
  {
  	if (READ_ONCE(eth->ppu_sqm_ext_active))
  		(void)zx279133_ppu_sqm_hooks_set(eth, false);

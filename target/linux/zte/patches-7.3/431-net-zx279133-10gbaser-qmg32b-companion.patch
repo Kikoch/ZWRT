@@ -1007,7 +1007,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			if (type == 5) {
  				node[0] = depth << 2;
  				node[1] = (16 * (base & 0xffff)) |
-@@ -6056,7 +6117,7 @@
+@@ -6058,7 +6119,7 @@
  		mutex_lock(&eth->np_ind_lock);
  		ssch = readl(eth->base + ZX279133_SSCH_CFG);
  		ssch_orig = ssch;
@@ -1016,7 +1016,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			ssch |= BIT(0) | BIT(1);
  		else
  			ssch = (ssch & ~BIT(0)) | BIT(1);
-@@ -6445,6 +6506,144 @@
+@@ -6447,6 +6508,144 @@
  	       ((u64)((width - 1U) & 0x1fU));
  }
  
@@ -1161,7 +1161,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  static bool zx279133_ppu_l2br_build_prog(const struct zx279133_eth *eth,
  					 u64 *prog,
  					 u64 d21_prog[ZX279133_PPU_L2BR_D21_WORDS])
-@@ -6496,8 +6695,12 @@
+@@ -6498,8 +6697,12 @@
  			    !(s->lan_untag_mask & BIT(p)))
  				continue;
  			if (ut_idx < 6U) {
@@ -1175,7 +1175,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  				ut_idx++;
  			}
  			break;
-@@ -6546,8 +6749,10 @@
+@@ -6548,8 +6751,10 @@
  				7022U, ZX279133_PPU_L2BR_D21_PC + 6U);
  			d21_prog[8] = zx279133_ppu_cbr_raw(924U, 15U, 4U, 2U,
  							   0U, false);
@@ -1188,7 +1188,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			d21_prog[10] = zx279133_ppu_cbr_raw(1591U, 2U, 4U, 1U,
  							    0U, true);
  			d21_prog[11] = zx279133_ppu_jmp_raw(
-@@ -6564,6 +6769,19 @@
+@@ -6566,6 +6771,19 @@
  			ext_prog[2U + ut_idx] = zx279133_ppu_jmp_raw(
  				7022U,
  				(u16)(ZX279133_PPU_L2BR_D13_EXT_PC + 2U + ut_idx));
@@ -1208,7 +1208,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  		}
  	}
  
-@@ -6609,10 +6827,14 @@
+@@ -6611,10 +6829,14 @@
  			ext_prog[tcoff + 0U] = zx279133_ppu_cbr_raw(
  				tg_nxt_pcs[k], 19U, 16U, 12U, lan_vid, true);
  			for (p = 1U; p <= 6U; p++) {
@@ -1224,7 +1224,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  				idx++;
  			}
  			if (idx <= 6U)
-@@ -6626,10 +6848,14 @@
+@@ -6628,10 +6850,14 @@
  				3U, 0U, 16U, lan_tci);
  			idx = 1U;
  			for (p = 1U; p <= 6U; p++) {
@@ -1240,7 +1240,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  				idx++;
  			}
  			if (idx <= 6U)
-@@ -7319,6 +7545,11 @@
+@@ -7321,6 +7547,11 @@
  		ret = zx279133_ppu_wifi_d15_prepare(eth, fw);
  		if (ret)
  			goto out_gate;
@@ -1252,7 +1252,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  	}
  	p = fw->data + 8 * inst_num + 16;
  	end = fw->data + fw->size;
-@@ -7493,6 +7724,10 @@
+@@ -7495,6 +7726,10 @@
  
  		if (!zx279133_spa_indirect_read(eth, mem_id, 13, &value)) {
  			value = (value & ~GENMASK(23, 0)) | 0x8008;
@@ -1263,7 +1263,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  			zx279133_spa_indirect_write(eth, mem_id, 13, value);
  		}
  	}
-@@ -7923,6 +8158,8 @@
+@@ -7925,6 +8160,8 @@
  		const u32 *entry = zx279133_core_sdt_info[i];
  		u32 bits, depth, sdt_base;
  
