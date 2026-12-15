@@ -151,7 +151,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
 -			    pinfo.wire_vid >= VLAN_VID_MASK) {
 +			    pinfo.mcast_only ||
 +			    (pinfo.pon_untagged ?
-+			     (eth->is_zx279132 || pinfo.wire_vid != 0) :
++			     (pinfo.wire_vid != 0) :
 +			     (pinfo.wire_vid < 1 ||
 +			      pinfo.wire_vid >= VLAN_VID_MASK))) {
  				rej = ZX279133_L2BR_REJ_PON_OMCI_UNMAPPED;
@@ -167,21 +167,20 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  	cand.gem_id = uc_info.gem_id;
  	cand.usch_qid = uc_info.usch_qid;
  	cand.tcont_idx = uc_info.tcont_idx;
-@@ -2094,8 +2100,11 @@
+@@ -2094,8 +2100,10 @@
  					}
  					if (info_hook(0, 0, false, &pinfo) ||
  					    pinfo.mcast_only ||
 -					    pinfo.wire_vid < 1 ||
 -					    pinfo.wire_vid >= VLAN_VID_MASK) {
 +					    (pinfo.pon_untagged ?
-+					     (eth->is_zx279132 ||
-+					      pinfo.wire_vid != 0) :
++					     (pinfo.wire_vid != 0) :
 +					     (pinfo.wire_vid < 1 ||
 +					      pinfo.wire_vid >= VLAN_VID_MASK))) {
  						rej = ZX279133_L2BR_REJ_PON_OMCI_UNMAPPED;
  						break;
  					}
-@@ -2304,6 +2313,9 @@
+@@ -2304,6 +2312,9 @@
  		cand.pon_pcp = uc_info.pon_pcp & 7U;
  		cand.pon_tci = ((u16)cand.pon_pcp << 13) |
  			       (cand.wire_vid & 0x0fffU);
@@ -280,7 +279,7 @@ ONU CPU 86-100% idle during the test, dereg=0 eop_err=0, no PPPoE drops.
  		prog[4] = zx279133_ppu_cbr_raw(7022U, 14U, 0U, 6U, 6U, true);
  	}
 +	memset(d13u_prog, 0, sizeof(u64) * ZX279133_PPU_L2BR_D13U_WORDS);
-+	if (pon_ok && !eth->is_zx279132) {
++	if (pon_ok) {
 +		for (k = 0; k < ZX279133_MAX_L2_PON_BRIDGES; k++) {
 +			const struct zx279133_l2br_slot *s = &eth->l2br_slots[k];
 +

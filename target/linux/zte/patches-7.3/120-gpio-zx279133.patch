@@ -2,7 +2,7 @@ Subject: [PATCH] gpio: add ZX279133 GPIO controller
 
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/gpio/zte,zx279133-gpio.yaml
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,76 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -24,7 +24,11 @@ Subject: [PATCH] gpio: add ZX279133 GPIO controller
 +    pattern: "^gpio@[0-9a-f]+$"
 +
 +  compatible:
-+    const: zte,zx279133-gpio
++    oneOf:
++      - const: zte,zx279133-gpio
++      - items:
++          - const: zte,zx279132-gpio
++          - const: zte,zx279133-gpio
 +
 +  reg:
 +    maxItems: 1
@@ -42,7 +46,7 @@ Subject: [PATCH] gpio: add ZX279133 GPIO controller
 +    maxItems: 3
 +
 +  ngpios:
-+    enum: [6, 16]
++    enum: [6, 8, 16]
 +
 +  interrupt-controller: true
 +
@@ -107,7 +111,7 @@ Subject: [PATCH] gpio: add ZX279133 GPIO controller
  obj-$(CONFIG_GPIO_ZYNQMP_MODEPIN)	+= gpio-zynqmp-modepin.o
 --- /dev/null
 +++ b/drivers/gpio/gpio-zx279133.c
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,331 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitops.h>
@@ -422,6 +426,7 @@ Subject: [PATCH] gpio: add ZX279133 GPIO controller
 +}
 +
 +static const struct of_device_id zx279133_gpio_of_match[] = {
++	{ .compatible = "zte,zx279132-gpio" },
 +	{ .compatible = "zte,zx279133-gpio" },
 +	{ }
 +};

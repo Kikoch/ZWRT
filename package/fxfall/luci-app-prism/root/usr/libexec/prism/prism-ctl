@@ -19,6 +19,7 @@ APPLIED_STATE_FILE="$RUNTIME_DIR/applied.state"
 FW4_NFT_DIR="${PRISM_FW4_NFT_DIR:-/usr/share/nftables.d/chain-pre}"
 FW4_INCLUDE_SCRIPT="/usr/libexec/prism/fw4-include.sh"
 MEM_TOOL="/usr/libexec/prism/prism-mem"
+PRISM_VERSION_FILE="${PRISM_VERSION_FILE:-/usr/libexec/prism/version}"
 JSON_SYNTH_TOOL="${PRISM_JSON_SYNTH_TOOL:-/usr/libexec/prism/prism-json.uc}"
 FWMARK_HEX="0x162"
 FWMARK_MASK="0xffffffff"
@@ -38,7 +39,7 @@ prism_core_pids() {
 		if [ -r "/proc/$p/comm" ]; then
 			comm="$(cat "/proc/$p/comm" 2>/dev/null || true)"
 			case "$comm" in
-				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|luci-sysupgrade*) continue ;;
+				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|prism-run|luci-sysupgrade*) continue ;;
 			esac
 		fi
 		seen="${seen:+$seen }$p"
@@ -52,6 +53,27 @@ prism_core_pid() {
 
 prism_core_running() {
 	[ -n "$(prism_core_pid)" ]
+}
+
+prism_pkg_version() {
+	if [ -r "$PRISM_VERSION_FILE" ]; then
+		sed -n '1p' "$PRISM_VERSION_FILE" 2>/dev/null | tr -d '\r\n'
+		printf '\n'
+		return 0
+	fi
+	printf 'unknown\n'
+}
+
+flush_dnsmasq_cache() {
+	# SIGHUP flushes dnsmasq's in-memory DNS cache and reloads hosts without
+	# restarting dnsmasq, dropping DHCP leases, or modifying /etc/config/dhcp.
+	if command -v ubus >/dev/null 2>&1; then
+		ubus call service signal '{"name":"dnsmasq","signal":1}' >/dev/null 2>&1 && return 0
+	fi
+	if command -v killall >/dev/null 2>&1; then
+		killall -HUP dnsmasq >/dev/null 2>&1 && return 0
+	fi
+	return 0
 }
 
 log_msg() {
@@ -1474,6 +1496,45 @@ profile_uses_geosite() {
 	grep -v '^[[:space:]]*#' "$f" 2>/dev/null | grep -Eiq '(geosite:|geosite,)'
 }
 
+hydrate_persistent_subdir() {
+	local sub="$1" min_kb="${PRISM_MIN_STORAGE_KB:-8192}"
+	local dst="$CFG_STORAGE/$sub" link="$RUNTIME_DIR/$sub" avail_kb="" f bn
+
+	case "$sub" in
+		''|/*|*..*|*/*) return 0 ;;
+	esac
+
+	if [ ! -d "$dst" ]; then
+		if command -v df >/dev/null 2>&1; then
+			avail_kb="$(df -Pk "$CFG_STORAGE" 2>/dev/null | awk 'NR==2 { print $4 }' || true)"
+		fi
+		case "$avail_kb" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ "$avail_kb" -lt "$min_kb" ]; then
+					log_msg "skipping persistent $sub symlink: only ${avail_kb} KiB free on $CFG_STORAGE (need >= ${min_kb} KiB)"
+					return 0
+				fi
+				;;
+		esac
+		mkdir -p "$dst" 2>/dev/null || return 0
+	fi
+
+	if [ -d "$link" ] && [ ! -L "$link" ]; then
+		for f in "$link"/*; do
+			[ -f "$f" ] && [ -s "$f" ] || continue
+			bn="$(basename "$f")"
+			if [ ! -s "$dst/$bn" ]; then
+				cp -f "$f" "$dst/${bn}.tmp.$$" 2>/dev/null && \
+					mv -f "$dst/${bn}.tmp.$$" "$dst/$bn" 2>/dev/null || rm -f "$dst/${bn}.tmp.$$"
+			fi
+		done
+		rm -rf "$link" 2>/dev/null || true
+	fi
+
+	ln -sfn "$dst" "$link" 2>/dev/null || true
+}
+
 hydrate_reserved_mem() {
 	load_uci_cfg
 	mkdir -p "$RUNTIME_DIR" "$CFG_STORAGE/profiles" "$CFG_STORAGE/core" "$CFG_STORAGE/store" "$CFG_STORAGE/ui" "$CFG_STORAGE/geodata"
@@ -1481,6 +1542,19 @@ hydrate_reserved_mem() {
 	[ -L "$RUNTIME_DIR/ui" ] || rm -rf "$RUNTIME_DIR/ui" 2>/dev/null || true
 	ln -sfn "$CFG_STORAGE/ui" "$RUNTIME_DIR/ui"
 	strip_ui_fonts "$CFG_STORAGE/ui"
+
+	# Persist Mihomo rule-providers/proxy-providers relative directories (e.g.
+	# ./ruleset/*.mrs) on storage_dir instead of tmpfs so reboots do not force
+	# cold re-downloads or fail-open with empty rulesets on low-RAM boards.
+	hydrate_persistent_subdir "ruleset"
+	if [ -r "$CFG_MIHOMO_PROFILE" ]; then
+		local _pdir
+		for _pdir in rules rule_providers providers; do
+			if grep -Eq "path:[[:space:]]*['\"]?(\./)?${_pdir}/" "$CFG_MIHOMO_PROFILE" 2>/dev/null; then
+				hydrate_persistent_subdir "$_pdir"
+			fi
+		done
+	fi
 
 	if [ ! -s "$CFG_STORAGE/geodata/geoip.metadb" ] && [ -s "$CFG_STORAGE/geodata/geoip-lite.metadb" ]; then
 		mv -f "$CFG_STORAGE/geodata/geoip-lite.metadb" "$CFG_STORAGE/geodata/geoip.metadb" 2>/dev/null || true
@@ -1617,6 +1691,7 @@ cmd_wipe_fakeip() {
 	      "$RUNTIME_DIR"/cache-singbox.db "$RUNTIME_DIR"/cache-singbox.db-* "$RUNTIME_DIR"/cache-singbox.db.* \
 	      "$CFG_STORAGE/store"/cache.db "$CFG_STORAGE/store"/cache.db-* "$CFG_STORAGE/store"/cache.db.* \
 	      "$CFG_STORAGE/store"/cache-singbox.db "$CFG_STORAGE/store"/cache-singbox.db-* "$CFG_STORAGE/store"/cache-singbox.db.* 2>/dev/null || true
+	flush_dnsmasq_cache
 	if [ "$was_running" -eq 1 ] && [ "$CFG_ENABLED" = "1" ]; then
 		if /etc/init.d/prism start </dev/null >/dev/null 2>&1; then
 			restarted=1
@@ -3228,12 +3303,25 @@ build_and_apply_firewall() {
 	local act_tun4=""
 	act_tun4="$(ip -o -4 addr show dev "$CFG_TUN_DEV" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="inet" && i<NF){print $(i+1); exit}}' || true)"
 	clear_last_error
+	flush_dnsmasq_cache
+	if [ "$CFG_DNS_HIJACK" != "1" ]; then
+		local dm_ttl=""
+		dm_ttl="$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || true)"
+		case "$dm_ttl" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ "$dm_ttl" -gt 60 ]; then
+					log_msg "warn: dnsmasq min_cache_ttl=$dm_ttl with dns_hijack=0 may pin Fake-IP responses after restarts"
+				fi
+				;;
+		esac
+	fi
 	log_msg "dataplane active: mode=$eff_mode tun=$CFG_TUN_DEV tun4=${act_tun4:-auto} stack=$CFG_TUN_STACK fw4=ok npu=$CFG_NPU"
 	sync_sub_cron auto
 	return 0
 }
 
-teardown_dataplane() {
+teardown_dataplane_runtime() {
 	load_uci_cfg
 	npu_tun_write "enable=0 bypass_ports=none bypass_ips=none" || true
 	with_fw4_lock teardown_fw4_rules || remove_fw4_include_files
@@ -3263,8 +3351,66 @@ teardown_dataplane() {
 	del_ip_rules_by_pref "6" "$TPROXY_RT_PREF"
 	ip -6 route flush table "$TPROXY_RT_TABLE" 2>/dev/null || true
 
+	flush_dnsmasq_cache
+	return 0
+}
+
+teardown_dataplane() {
+	teardown_dataplane_runtime
 	sync_sub_cron disable
 	return 0
+}
+
+# Must be invoked under with_lock.
+core_down_locked() {
+	local reason="${1:-}"
+	load_uci_cfg
+
+	# Never tear down an already-respawned live core + TUN interface.
+	if prism_core_running && [ -d "/sys/class/net/$CFG_TUN_DEV" ]; then
+		return 0
+	fi
+	# If a new core is still starting up (before TUN creation) and no active
+	# prism nft table / applied.state exists, preserve prepare()'s fw4 fragments.
+	if prism_core_running && ! nft_table_exists prism && [ ! -f "$APPLIED_STATE_FILE" ]; then
+		return 0
+	fi
+
+	local had_state=0
+	if nft_table_exists prism || [ -f "$APPLIED_STATE_FILE" ] || \
+	   [ -f "$RUNTIME_DIR/fw4-input.nft" ] || [ -f "$RUNTIME_DIR/fw4-forward.nft" ] || \
+	   [ -f "$RUNTIME_DIR/fw4-output.nft" ] || \
+	   ip rule list 2>/dev/null | grep -Eq "lookup $RT_TABLE|pref $RT_PREF|lookup $TPROXY_RT_TABLE|pref $TPROXY_RT_PREF"; then
+		had_state=1
+	fi
+
+	if [ "$had_state" -eq 1 ]; then
+		teardown_dataplane_runtime
+	fi
+
+	case "$reason" in
+		''|hotplug-remove|fw-heal-dead|postup-abort)
+			[ "$had_state" -eq 1 ] && log_msg "core-down (${reason:-signal}): core/TUN absent, rolled back dataplane to direct"
+			;;
+		137)
+			set_last_error "${CFG_CORE_LABEL} core killed by SIGKILL (exit=137, possible OOM); dataplane rolled back to direct"
+			;;
+		*[!0-9]*)
+			[ "$had_state" -eq 1 ] && log_msg "core-down ($reason): rolled back dataplane to direct"
+			;;
+		*)
+			if [ "$reason" -gt 128 ]; then
+				set_last_error "${CFG_CORE_LABEL} core terminated by signal $((reason - 128)) (exit=$reason); dataplane rolled back to direct"
+			else
+				set_last_error "${CFG_CORE_LABEL} core exited unexpectedly (exit=$reason); dataplane rolled back to direct"
+			fi
+			;;
+	esac
+	return 0
+}
+
+cmd_core_down() {
+	with_lock core_down_locked "${1:-}"
 }
 
 prepare_locked() {
@@ -3391,18 +3537,27 @@ cmd_post_up() {
 		fi
 		if [ -z "$pid" ] && { { [ "$seen_pid" -eq 1 ] && [ $((ticks % 25)) -eq 15 ]; } || [ "$ticks" -ge 100 ]; }; then
 			set_last_error "${CFG_CORE_LABEL} core exited before creating $CFG_TUN_DEV (check logs for config/rule-set/TUN error)"
+			with_lock core_down_locked "postup-abort" >/dev/null 2>&1 || true
 			return 1
 		fi
 		short_sleep
 		ticks=$((ticks + 1))
 	done
 	set_last_error "timeout (120s) waiting for TUN $CFG_TUN_DEV (${CFG_CORE_LABEL} may be blocked downloading rules or TUN creation failed)"
+	with_lock core_down_locked "postup-abort" >/dev/null 2>&1 || true
 	return 1
 }
 
 do_fw_heal_once() {
 	load_uci_cfg
 	if [ "$CFG_ENABLED" != "1" ]; then
+		return 0
+	fi
+
+	local pid=""
+	pid="$(prism_core_pid)"
+	if [ -z "$pid" ]; then
+		core_down_locked "fw-heal-dead"
 		return 0
 	fi
 
@@ -3418,9 +3573,7 @@ do_fw_heal_once() {
 	ensure_fw4_include_entry
 	with_fw4_lock write_fw4_include_files "$eff_mode" || true
 
-	local pid=""
-	pid="$(prism_core_pid)"
-	if [ -z "$pid" ] || [ ! -d "/sys/class/net/$CFG_TUN_DEV" ]; then
+	if [ ! -d "/sys/class/net/$CFG_TUN_DEV" ]; then
 		return 0
 	fi
 
@@ -5033,13 +5186,22 @@ cmd_download_ui() {
 cmd_diag() {
 	load_uci_cfg
 	printf '=== Prism Runtime Diagnostics ===\n'
+	printf 'Prism version: %s\n' "$(prism_pkg_version)"
 	printf 'UCI enabled=%s core_type=%s mode=%s tun=%s stack=%s (eff=%s) ctrl_port=%s override=%s dns_hijack=%s local_dns_hijack=%s\n' \
 		"$CFG_ENABLED" "$CFG_CORE_TYPE" "$CFG_MODE" "$CFG_TUN_DEV" "$CFG_TUN_STACK" \
 		"$(cat "$RUNTIME_DIR/effective_stack" 2>/dev/null || printf '%s' "$CFG_TUN_STACK")" \
 		"$CFG_CTRL_PORT" "$CFG_OVERRIDE" "$CFG_DNS_HIJACK" "$CFG_LOCAL_DNS_HIJACK"
 	printf 'Active profile: %s\n' "$CFG_PROFILE"
 	printf 'Core bin: %s\n' "$(resolve_core_bin || echo 'NOT FOUND')"
+	local diag_pid="" diag_rss="" diag_env=""
+	diag_pid="$(prism_core_pid)"
 	printf 'Core PID: %s\n' "$(prism_core_pids | tr '\n' ' ' || echo 'NONE')"
+	if [ -n "$diag_pid" ] && [ -r "/proc/$diag_pid/status" ]; then
+		diag_rss="$(awk '/^VmRSS:/{print $2 " " $3; exit}' "/proc/$diag_pid/status" 2>/dev/null || true)"
+		diag_env="$(tr '\0' '\n' < "/proc/$diag_pid/environ" 2>/dev/null | grep -E '^(GOMEMLIMIT|GOGC|MIHOMO_NO_HW_SEC|SINGBOX_NO_HW_SEC)=' | tr '\n' ' ' || true)"
+		printf 'Core Mem: VmRSS=%s env=[%s]\n' "${diag_rss:-?}" "${diag_env:-none}"
+	fi
+	printf 'dnsmasq min_cache_ttl: %s\n' "$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || echo '(unset)')"
 	printf 'Port %s listening: %s\n' "$CFG_CTRL_PORT" "$(is_tcp_port_listening "$CFG_CTRL_PORT" && echo 'YES' || echo 'NO')"
 	printf 'Local UI index.html: %s\n' "$( [ -f "$CFG_STORAGE/ui/index.html" ] && echo 'PRESENT' || echo 'MISSING' )"
 	printf '/dev/net/tun: %s\n' "$(ls -l /dev/net/tun 2>&1 || true)"
@@ -5155,6 +5317,7 @@ cmd_status() {
 	nft_table_exists prism && nft_active=1
 
 	json_init
+	json_add_string prism_version "$(prism_pkg_version)"
 	json_add_boolean enabled "$( [ "$CFG_ENABLED" = "1" ] && echo 1 || echo 0 )"
 	json_add_boolean running "$running"
 	json_add_string pid "${pid:-}"
@@ -5223,6 +5386,7 @@ case "${1:-status}" in
 	post-up) cmd_post_up ;;
 	fw-reload) with_lock build_and_apply_firewall ;;
 	fw-heal) cmd_fw_heal ;;
+	core-down) cmd_core_down "${2:-}" ;;
 	down) with_lock teardown_dataplane ;;
 	flush-mem) flush_reserved_mem ;;
 	wipe-fakeip) cmd_wipe_fakeip ;;
@@ -5244,7 +5408,7 @@ case "${1:-status}" in
 	diag) cmd_diag ;;
 	status) cmd_status ;;
 	*)
-		echo "Usage: $0 {status|list-profiles|delete-profile|net-hints|prepare|sync-cron|post-up|fw-reload|fw-heal|down|flush-mem|wipe-fakeip|resolve-core|update-sub|apply-profile|validate-profile|update-chnroute|update-geodata|check-update|download-core|download-core-start|download-core-status|install-core|download-ui|clear-logs|diag}" >&2
+		echo "Usage: $0 {status|list-profiles|delete-profile|net-hints|prepare|sync-cron|post-up|fw-reload|fw-heal|core-down|down|flush-mem|wipe-fakeip|resolve-core|update-sub|apply-profile|validate-profile|update-chnroute|update-geodata|check-update|download-core|download-core-start|download-core-status|install-core|download-ui|clear-logs|diag}" >&2
 		exit 2
 		;;
 esac

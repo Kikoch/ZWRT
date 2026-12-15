@@ -206,6 +206,7 @@ jobs:
           defined_devices: dict[str, tuple[Path, str]] = {}
           target_devices: set[str] = set()
           dev_block_re = re.compile(r"^define\s+Device/([A-Za-z0-9_-]+)\s*$(.*?)^endef\s*$", re.M | re.S)
+          dev_ref_re = re.compile(r"\$\(\s*Device/([A-Za-z0-9_-]+)\s*\)")
           for mk in mk_files:
               txt = mk.read_text(encoding="utf-8", errors="ignore")
               for m in re.finditer(r"^\s*TARGET_DEVICES\s*\+=\s*(.+)$", txt, re.M):
@@ -213,6 +214,17 @@ jobs:
               for m in dev_block_re.finditer(txt):
                   slug, body = m.group(1), m.group(2)
                   defined_devices[slug] = (mk, body)
+
+          def expand_device_body(name: str, seen=None) -> str:
+              seen = set() if seen is None else set(seen)
+              if name in seen or name not in defined_devices:
+                  return ""
+              seen.add(name)
+              raw = defined_devices[name][1]
+              parts = [raw]
+              for parent in dev_ref_re.findall(raw):
+                  parts.append(expand_device_body(parent, seen))
+              return "\n".join(parts)
 
           for core in CORE_PROFILES:
               if core not in target_devices or core not in defined_devices:
@@ -223,6 +235,7 @@ jobs:
                   fails.append(f"TARGET_DEVICES lists `{slug}` without a matching `define Device/{slug}` block")
                   continue
               mk_path, body = defined_devices[slug]
+              full_body = expand_device_body(slug)
               dts_m = re.search(r"^\s*DEVICE_DTS\s*:=\s*(\S+)", body, re.M)
               if not dts_m:
                   fails.append(f"Device/{slug} ({mk_path.name}) does not declare DEVICE_DTS")
@@ -235,9 +248,9 @@ jobs:
               dts_txt = dts_path.read_text(encoding="utf-8", errors="ignore")
               if not re.search(r'#include\s+"zx27913[23][^"]*\.dtsi?"', dts_txt):
                   fails.append(f"{dts_path.name} must #include zx279133/zx279132 .dtsi (or base .dts)")
-              if dts_name.startswith("zx279132-") and "fit-64bit" not in body:
+              if dts_name.startswith("zx279132-") and "fit-64bit" not in full_body:
                   warns.append(f"ZX279132 profile `Device/{slug}` does not specify `fit-64bit`; verify stock U-Boot 64-bit FIT requirement")
-              if "sr1010" in slug and any(k in body for k in ("kmod-zte-npu-pon", "zte-pon-tools", "luci-app-zte-pon")):
+              if "sr1010" in slug and any(k in full_body for k in ("kmod-zte-npu-pon", "zte-pon-tools", "luci-app-zte-pon", "ZTE_ONU_COMMON_PACKAGES")):
                   fails.append(f"Router profile `Device/{slug}` must not include PON packages")
               sup_m = re.search(r"^\s*SUPPORTED_DEVICES\s*[:+]?=\s*(.+)$", body, re.M)
               if sup_m:
@@ -400,6 +413,7 @@ jobs:
           import re
           from pathlib import Path
           dev_block_re = re.compile(r"^define\s+Device/([A-Za-z0-9_-]+)\s*$(.*?)^endef\s*$", re.M | re.S)
+          dev_ref_re = re.compile(r"\$\(\s*Device/([A-Za-z0-9_-]+)\s*\)")
           defined = {}
           targets = set()
           for mk in sorted(Path("target/linux/zte/image").rglob("*.mk")):
@@ -410,11 +424,23 @@ jobs:
                   targets.update(m.group(1).split())
               for m in dev_block_re.finditer(txt):
                   defined[m.group(1)] = m.group(2)
+
+          def expand_device(name, seen=None):
+              seen = set() if seen is None else set(seen)
+              if name in seen or name not in defined:
+                  return ""
+              seen.add(name)
+              raw = defined[name]
+              parts = [raw]
+              for parent in dev_ref_re.findall(raw):
+                  parts.append(expand_device(parent, seen))
+              return "\n".join(parts)
+
           for dev in sorted(targets):
-              body = defined.get(dev, "")
+              body = expand_device(dev)
               if "ZTE_SR1010_COMMON_PACKAGES" in body or "kmod-zte-rtl8372n" in body:
                   role = "dsa-router"
-              elif "Device/zte-xgpon-onu" in body or "kmod-zte-npu-pon" in body:
+              elif "Device/zte-xgpon-onu" in body or "ZTE_ONU_COMMON_PACKAGES" in body or "kmod-zte-npu-pon" in body:
                   role = "pon-onu"
               else:
                   role = "other"

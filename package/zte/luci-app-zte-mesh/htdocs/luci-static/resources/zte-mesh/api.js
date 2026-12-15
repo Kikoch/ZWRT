@@ -252,7 +252,7 @@ function ensureCss() {
 	var link = document.createElement('link');
 	link.id = CSS_ID;
 	link.rel = 'stylesheet';
-	link.href = L.resource('zte-mesh/zte-mesh.css') + '?v=3.0.0-r1';
+	link.href = L.resource('zte-mesh/zte-mesh.css') + '?v=3.0.0-r4';
 	document.head.appendChild(link);
 }
 
@@ -444,7 +444,16 @@ function truncPx(str, maxPx, fontSize) {
 function renderMeshTopologySvg(nodes, onSelectNode) {
 	var list = Array.isArray(nodes) ? nodes : [];
 	if (!list.length)
-		return svgEl('svg', { 'class': 'zmesh-topo-svg', 'viewBox': '0 0 720 180', 'preserveAspectRatio': 'xMidYMid meet' });
+		return svgEl('svg', {
+			'class': 'zmesh-topo-svg',
+			'width': '720',
+			'height': '180',
+			'viewBox': '0 0 720 180',
+			'preserveAspectRatio': 'xMidYMid meet',
+			'data-natural-w': '720',
+			'data-natural-h': '180',
+			'style': '--zmesh-topo-w:720px;aspect-ratio:720/180;'
+		});
 
 	var NODE_W = 268, NODE_H = 100;
 	var CLI_W = 214, CLI_H = 46;
@@ -581,10 +590,13 @@ function renderMeshTopologySvg(nodes, onSelectNode) {
 	var height = Math.max(196, treeRoot.subH + PAD_Y * 2);
 	var svg = svgEl('svg', {
 		'class': 'zmesh-topo-svg',
+		'width': String(width),
+		'height': String(height),
 		'viewBox': '0 0 ' + width + ' ' + height,
 		'preserveAspectRatio': 'xMidYMid meet',
 		'data-natural-w': String(width),
-		'data-natural-h': String(height)
+		'data-natural-h': String(height),
+		'style': '--zmesh-topo-w:' + width + 'px;aspect-ratio:' + width + '/' + height + ';'
 	});
 
 	edges.forEach(function(edge) {

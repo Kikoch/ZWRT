@@ -117,10 +117,10 @@ cmd_collect() {
 	cmd_summary 2>&1 | mask_stream_secrets > "$outdir/01-summary.txt" || true
 	cmd_regs 2>&1 | mask_stream_secrets > "$outdir/02-hw-regs.txt" || true
 	/usr/sbin/zte-ponctl status-json 2>&1 | mask_stream_secrets > "$outdir/03-status.json" || true
-	/usr/sbin/zte-ponctl omci-dump 2>&1 > "$outdir/04-omci-ring.txt" || true
-	/usr/sbin/zte-ponctl omci-dump --json 2>&1 > "$outdir/05-omci-ring.json" || true
-	/usr/sbin/zte-ponctl mib-dump 2>&1 > "$outdir/05b-omci-mib.json" || true
-	/usr/bin/zte-pondctl events --after 0 2>&1 > "$outdir/06-pond-events.json" || true
+	/usr/sbin/zte-ponctl omci-dump > "$outdir/04-omci-ring.txt" 2>&1 || true
+	/usr/sbin/zte-ponctl omci-dump --json > "$outdir/05-omci-ring.json" 2>&1 || true
+	/usr/sbin/zte-ponctl mib-dump > "$outdir/05b-omci-mib.json" 2>&1 || true
+	/usr/bin/zte-pondctl events --after 0 > "$outdir/06-pond-events.json" 2>&1 || true
 	[ -f /etc/config/pon ] && mask_uci_secrets /etc/config/pon > "$outdir/07-uci-pon.txt"
 	[ -f /etc/config/zte-pon ] && mask_uci_secrets /etc/config/zte-pon > "$outdir/08-uci-zte-pon.txt"
 	[ -f /etc/config/network ] && sed -E "s/(option[[:space:]]+password[[:space:]]+).*/\1'***REDACTED***'/" /etc/config/network > "$outdir/09-uci-network.txt" || true

@@ -1,24 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /*
- * Device Tree for ZTE ZXHN G7615 CU/CT (HW V1.3, vid=57/141, project-132SG)
+ * Canonical ZX279132 Reference Device Tree for ZTE ZXHN G7615 V1
+ * (CU/CT/CMCC & CMCC FTTR HX5-FM1Pro, project-132SG)
  *
- * Verified from OEM CU (V2.0.5P1N11, vid=57) and CT (V2.0.0P1N55, vid=141)
- * SPI-NAND dumps, U-Boot board descriptors, zx279132.dtb, and kmodule/ ko files:
- *  - SoC:      ZTE ZXIC ZX279132 (132s Secure Boot, 4x Cortex-A53 @ 1.1 GHz)
+ * Verified against Syzygy M6.16-OPEN U-Boot (prod-single-104), OEM CU
+ * (V2.0.5P1N11, vid=57) + CT (V2.0.0P1N55, vid=91/141) SPI-NAND backups, and
+ * CMCC G7615 / FTTR HX5-FM1Pro (vid=155) board GPIO & pinmux tables:
+ *  - SoC:      ZTE ZXIC ZX279132 (28nm 4x Cortex-A53 @ 250..1100 MHz, pvt@600100)
  *  - Memory:   512 MiB DDR @ 0x80000000:
  *                * 0x8f800000..0x8fa00000  ipsec_reserved     2 MiB (BTTL SEC)
  *                * 0x91000000..0x93000000  se_ddr_reserved   32 MiB (unified PON NPU SE-DDR)
  *                * 0x93000000..0x95000000  woe_ddr_reserved  32 MiB (Wi-Fi WOE offload)
  *                * 0x9ef80000..0xa0000000  secmon_reserved 16.5 MiB (EL3 patch=9ef80000)
- *  - Flash:    256 MiB SPI-NAND on &spifc @ 104 MHz (Scheme A persistence:
- *              8 MiB FIT kernel @ 0x07700000 + 128 MiB UBI @ 0x07f00000,
- *              preserving 0x00000000..0x07700000 OEM boot/cal/kernels & BBT)
- *  - Ethernet: 1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 -> XMAC1/XPCS1/Uni-SerDes Lane 1 -> lan1)
+ *  - Flash:    256 MiB SPI-NAND on &spifc @ 104 MHz (Syzygy prod-single-104 layout:
+ *              0x00000000..0x00d00000 13 MiB factory-locked RO calibration region
+ *              [u-boot 3M + others 2M + parameter tags 2M + wlan 2M + wlan_ext 4M],
+ *              12 MiB FIT kernel @ 0x00d00000 + 1 MiB RO bootmeta @ 0x01900000 +
+ *              104 MiB single-volume rootfs UBI @ 0x01a00000 +
+ *              125 MiB dedicated rootfs_data overlay UBI @ 0x08200000 +
+ *              1 MiB RO bbt_reserved @ 0x0ff00000).
+ *              NOTE: pins 52..57 (p3-9..p3-14, gpio3.4..9) carry &spifc SPI-NAND
+ *              CLK/CS/SIO0..3 and are marked valid=0 in OEM SPI-NAND GpioInfoTbl;
+ *              never bind parallel-NAND template GPIOs 52..54 on G7615.
+ *  - Wi-Fi:    MediaTek MT7976CN + MT7916AN AX3000 DBDC on dual-HIF PCIe0 (Gen1,
+ *              14c3:790a) + PCIe1 (Gen2, 14c3:7906) with 0-CPU WOE hardware offload
+ *  - Ethernet: 1x 2.5GbE Realtek RTL8221B (C45 @ MDIO0 PHY 1 -> XMAC1/XPCS1/Uni-SerDes Lane 1 -> lan1;
+ *              hardware reset on gpio2.4 is released high by U-Boot and intentionally
+ *              not pulsed on ifup to avoid 3..4 s link renegotiation)
  *              3x 1GbE   Internal GE PHYs 0xb..0xd (@ MDIO0 -> SMAC1..3 -> lan2..lan4)
  *  - Optical:  Multi-protocol (XG-PON / GPON / XGS-PON / 1G-EPON / 10G-EPON) &
- *              multi-BOSA adaptive optical interface on hardware &i2c0 (p0-7/p0-8),
- *              txp-gpios = gpio2.2 (active-low), opsd-gpios = gpio2.1 (active-high)
- *  - USB:      Dual USB 3.0 xHCI (&usb2 @ 0x15008000 + &usb3 @ 0x15010000)
+ *              multi-BOSA adaptive optical interface on hardware &i2c0 (p0-7/p0-8;
+ *              &i2c1 on p0-9/p0-10 is permanently locked for A53 Vcore Buck PWM),
+ *              txp-gpios = gpio2.2 (active-low), opsd-gpios = gpio2.1 (active-high),
+ *              pon_ben = p2-3
+ *  - USB:      Dual non-coherent USB 3.0 xHCI (&usb2 @ 0x15008000 + &usb3 @ 0x15010000)
  *  - Front UI: 12x active-low GPIO LEDs + 3x active-low GPIO keys (reset/wps/wlan)
  */
 /dts-v1/;
@@ -29,7 +44,8 @@
 
 / {
 	model = "ZTE ZXHN G7615";
-	compatible = "zte,g7615", "zte,g7615-cu", "zte,g7615-ct", "zte,zx279132";
+	compatible = "zte,g7615", "zte,g7615-cu", "zte,g7615-ct",
+		     "zte,g7615-cmcc", "zte,hx5-fm1pro", "zte,zx279132";
 
 	aliases {
 		led-boot = &led_power;
@@ -52,7 +68,7 @@
 
 	soc {
 		/*
-		 * Fallback hardware metadata for zte-pon-tools (CU vid=57 / CT vid=141).
+		 * Fallback hardware metadata for zte-pon-tools (CU vid=57 / CT vid=91,141).
 		 * Keep vendor-neutral (no hardcoded optical_info_vendor) so BOSA
 		 * auto-detection in zte-pon-calibrate / zte-ponctl remains authoritative.
 		 */
@@ -65,9 +81,10 @@
 	};
 
 	/*
-	 * All 12 front-panel active-low LEDs verified from OEM vid=57/141 GPIO
-	 * descriptors. Keep unhyphenated "lan1".."lan4" and "power"/"pon"/"los"/"net"
-	 * function names so 01_leds and zte-pond bind them automatically.
+	 * All 12 front-panel active-low LEDs verified from OEM vid=57/91/141 GPIO
+	 * descriptors (1:1 linear mapping on 16+16+16+16+8 gpio0..gpio4). Keep
+	 * unhyphenated "lan1".."lan4" and "power"/"pon"/"los"/"net" function names
+	 * so 01_leds and zte-pond bind them automatically.
 	 */
 	leds {
 		compatible = "gpio-leds";
@@ -230,6 +247,22 @@
 		spi-tx-bus-width = <1>;
 		spi-rx-bus-width = <1>;
 
+		/*
+		 * Syzygy (U-Boot 2025.01-m6.16, M6.16-OPEN) prod-single-104 layout:
+		 *  - 0x00000000..0x00d00000 (13 MiB RO): factory-locked bootloader
+		 *    and CU/CT/CMCC/HX5-FM1Pro calibration partitions:
+		 *      * CU (vid=57) & CMCC / HX5-FM1Pro (vid=155):
+		 *          paramtag+bob in "parameter tags" (0x500000),
+		 *          MT7916 caldata in "wlan" (0x700000)
+		 *      * CT (vid=91/141):
+		 *          paramtag+bob in "wlan" (0x700000),
+		 *          MT7916 caldata+paramtag in "wlan_ext" (0x900000)
+		 *  - 0x00d00000..0x01900000 (12 MiB): 64-bit FIT kernel (conf@132SG)
+		 *  - 0x01900000..0x01a00000 (1 MiB RO): Syzygy bootmeta status block
+		 *  - 0x01a00000..0x08200000 (104 MiB): single-volume ubi0:rootfs SquashFS
+		 *  - 0x08200000..0x0ff00000 (125 MiB): dedicated ubi1:rootfs_data UBIFS
+		 *  - 0x0ff00000..0x10000000 (1 MiB RO): SPI-NAND BBT reserve
+		 */
 		partitions {
 			compatible = "fixed-partitions";
 			#address-cells = <1>;
@@ -260,47 +293,31 @@
 			};
 
 			partition@900000 {
-				label = "usercfg";
-				reg = <0x00900000 0x00800000>;
+				label = "wlan_ext";
+				reg = <0x00900000 0x00400000>;
 				read-only;
 			};
 
-			partition@1100000 {
-				label = "preplugin";
-				reg = <0x01100000 0x00600000>;
-				read-only;
-			};
-
-			partition@1700000 {
-				label = "oem_kernel1";
-				reg = <0x01700000 0x03000000>;
-				read-only;
-			};
-
-			partition@4700000 {
-				label = "oem_kernel2";
-				reg = <0x04700000 0x03000000>;
-				read-only;
-			};
-
-			/*
-			 * Scheme A: Merged OEM framework (16M) + framework1 (16M) +
-			 * plugin_data (104M) = 136 MiB unverified region
-			 * (0x07700000..0x0ff00000), keeping signed OEM U-Boot,
-			 * factory calibration, both signed OEM kernel slots, and BBT
-			 * strictly untouched:
-			 *  - kernel (8 MiB   @ 0x07700000): 64-bit FIT (.itb, conf@132SG)
-			 *  - ubi    (128 MiB @ 0x07f00000): dynamic ubi0:rootfs + ubi0:rootfs_data
-			 */
-			partition@7700000 {
+			partition@d00000 {
 				label = "kernel";
-				reg = <0x07700000 0x00800000>;
+				reg = <0x00d00000 0x00c00000>;
 			};
 
-			partition@7f00000 {
+			partition@1900000 {
+				label = "bootmeta";
+				reg = <0x01900000 0x00100000>;
+				read-only;
+			};
+
+			partition@1a00000 {
 				compatible = "linux,ubi";
-				label = "ubi";
-				reg = <0x07f00000 0x08000000>;
+				label = "rootfs";
+				reg = <0x01a00000 0x06800000>;
+			};
+
+			partition@8200000 {
+				label = "rootfs_data";
+				reg = <0x08200000 0x07d00000>;
 			};
 
 			partition@ff00000 {
@@ -312,25 +329,20 @@
 	};
 };
 
-/*
- * Keep PCIe RCs, MSI controllers, and WOE disabled for wired-only bring-up:
- * cold-boot PCIe PHY/clock handoff on ZX279132 intermittently hangs the AXI
- * bus during 15200000.pcie probe (~60% of cold boots).
- */
 &msi0 {
-	status = "disabled";
+	status = "okay";
 };
 
 &pcie0 {
-	status = "disabled";
+	status = "okay";
 };
 
 &msi1 {
-	status = "disabled";
+	status = "okay";
 };
 
 &pcie1 {
-	status = "disabled";
+	status = "okay";
 };
 
 &msi2 {
@@ -343,5 +355,5 @@
 
 &woe {
 	memory-region = <&woe_ddr_reserved>;
-	status = "disabled";
+	status = "okay";
 };

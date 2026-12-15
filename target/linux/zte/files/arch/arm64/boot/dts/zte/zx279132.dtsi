@@ -2,12 +2,15 @@
 /*
  * SoC Device Tree for ZTE ZXIC ZX279132 (Quad-Core Cortex-A53 @ 1.1 GHz)
  * Derived from hardware-extracted project-132SG FDT (zx279132.dtb):
- *  - 4x Cortex-A53 (cpu@0..3 via PSCI SMC, nominal 1.10 GHz fixed handoff)
+ *  - 4x Cortex-A53 (cpu@0..3 via PSCI SMC, glitch-free 8-input TOPCRM MUX
+ *    scaling across 250 / 400 / 500 / 614.4 / 1000 / 1100 MHz at fixed 865 mV)
+ *  - Die temperature sensor pvt@600100 (linear PTAT, #thermal-sensor-cells = <0>)
  *  - GICv3 GICD @ 0x00500000, 4-core GICR @ 0x00580000
  *  - Shifted GIC_SPI map: uart0=32, spifc=34, gpio0..4=35..39, nand=1,
  *    idm=2..5, nppt=6, pon=7, ipsec=234..244, usb2/3=63/65, i2c0/1=43/44
  *  - 72-pin pinctrl@10e20000 (p0-0..14, p1-0..9, p2-0..17, p3-0..12,
- *    p4-0..11, p5-0..3; p0-9/p0-10 locked for CPU Buck PWM feedback)
+ *    p4-0..11, p5-0..3; 1:1 linear mapping to gpio0..gpio4 16+16+16+16+8;
+ *    p0-9/p0-10 hardware-locked to -EPERM for CPU Buck PWM feedback)
  *  - SPIFC chip-select register @ &lsp0_clk offset 0x3c (BIT(29))
  */
 
@@ -50,54 +53,94 @@
 		clock-output-names = "pll_fpp_2500m_clk";
 	};
 
-	/*
-	 * U-Boot programs ZX279132 pll_2200m_clk (0x10e10080, config0=0x102c11)
-	 * to 2.2 GHz / 2 = 1.10 GHz before Linux handoff. Keep it fixed so
-	 * ZX279133's 0x20105821 PLL table never writes ZX279132's CPU PLL.
-	 */
-	cpu_clk_1100m: clock-cpu-1100m {
+	pll_2458m: clock-pll-2457m6 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <1100000000>;
-		clock-output-names = "a53_fixed_1100m";
+		clock-frequency = <2457600000>;
+		clock-output-names = "pll_2458m_clk";
+	};
+
+	/*
+	 * Voltage-safe CPU OPP table for ZX279132 at fixed 865 mV boot supply:
+	 * TOPCRM a53_mclk (0x10e10004 [2:0]) switches glitch-free among fixed
+	 * PLL branches without reprogramming pll_2200m_clk (0x10e10080) or
+	 * touching p0-9/p0-10 CPU Buck PWM pins.
+	 */
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-250000000 {
+			opp-hz = /bits/ 64 <250000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-614400000 {
+			opp-hz = /bits/ 64 <614400000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-1000000000 {
+			opp-hz = /bits/ 64 <1000000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-1100000000 {
+			opp-hz = /bits/ 64 <1100000000>;
+			clock-latency-ns = <10000>;
+		};
 	};
 
 	cpus {
 		#address-cells = <2>;
 		#size-cells = <0>;
 
-		cpu@0 {
+		cpu0: cpu@0 {
 			compatible = "arm,cortex-a53";
 			device_type = "cpu";
 			reg = <0x0 0x0>;
-			clocks = <&cpu_clk_1100m>;
+			clocks = <&topcrm ZX279133_TOPCRM_CLK_A53_MCLK>;
+			operating-points-v2 = <&cpu_opp_table>;
 			clock-frequency = <1100000000>;
 			enable-method = "psci";
 		};
 
-		cpu@1 {
+		cpu1: cpu@1 {
 			compatible = "arm,cortex-a53";
 			device_type = "cpu";
 			reg = <0x0 0x1>;
-			clocks = <&cpu_clk_1100m>;
+			clocks = <&topcrm ZX279133_TOPCRM_CLK_A53_MCLK>;
+			operating-points-v2 = <&cpu_opp_table>;
 			clock-frequency = <1100000000>;
 			enable-method = "psci";
 		};
 
-		cpu@2 {
+		cpu2: cpu@2 {
 			compatible = "arm,cortex-a53";
 			device_type = "cpu";
 			reg = <0x0 0x2>;
-			clocks = <&cpu_clk_1100m>;
+			clocks = <&topcrm ZX279133_TOPCRM_CLK_A53_MCLK>;
+			operating-points-v2 = <&cpu_opp_table>;
 			clock-frequency = <1100000000>;
 			enable-method = "psci";
 		};
 
-		cpu@3 {
+		cpu3: cpu@3 {
 			compatible = "arm,cortex-a53";
 			device_type = "cpu";
 			reg = <0x0 0x3>;
-			clocks = <&cpu_clk_1100m>;
+			clocks = <&topcrm ZX279133_TOPCRM_CLK_A53_MCLK>;
+			operating-points-v2 = <&cpu_opp_table>;
 			clock-frequency = <1100000000>;
 			enable-method = "psci";
 		};
@@ -131,11 +174,26 @@
 				 IRQ_TYPE_LEVEL_LOW)>;
 	};
 
+	thermal-zones {
+		soc-thermal {
+			thermal-sensors = <&pvt>;
+		};
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
+
+		pvt: temperature-sensor@600100 {
+			compatible = "zte,zx279132-pvt";
+			reg = <0x0 0x00600100 0x0 0x1000>;
+			clocks = <&topcrm ZX279133_TOPCRM_CLK_TEMPSENSOR_WCLK>;
+			clock-names = "wclk";
+			#thermal-sensor-cells = <0>;
+			status = "disabled";
+		};
 
 		topcrm: clock-controller@10e10000 {
 			compatible = "zte,zx279132-topcrm",
@@ -143,9 +201,10 @@
 			reg = <0x0 0x10e10000 0x0 0x60>,
 			      <0x0 0x10e10080 0x0 0x10>;
 			reg-names = "topcrm", "cpu-pll";
-			clocks = <&osc25m>, <&pll_lsp>, <&pll_1376m>, <&pll_fpp>;
+			clocks = <&osc25m>, <&pll_lsp>, <&pll_1376m>,
+				 <&pll_fpp>, <&pll_2458m>;
 			clock-names = "osc25m", "pll-lsp", "pll-1376m",
-				      "pll-fpp";
+				      "pll-fpp", "pll-2458m";
 			#clock-cells = <1>;
 		};
 
@@ -206,16 +265,9 @@
 			status = "disabled";
 		};
 
-		/*
-		 * pinctrl-zx279133.c does not yet implement zte,zx279132-pinctrl;
-		 * keep disabled and omit pinctrl-0/gpio-ranges bindings until a
-		 * ZX279132 pin table is added, otherwise spifc/mdio0/i2c0/gpio0..4
-		 * permanently return -EPROBE_DEFER.
-		 */
 		pinctrl: pinctrl@10e20000 {
 			compatible = "zte,zx279132-pinctrl";
 			reg = <0x0 0x10e20000 0x0 0x1000>;
-			status = "disabled";
 
 			spifc_pins: spifc-pins {
 				function = "spifc";
@@ -223,6 +275,10 @@
 				       "p4-0", "p4-1";
 			};
 
+			/*
+			 * p0-9/p0-10 are dedicated to CPU Buck PWM feedback and
+			 * locked to -EPERM in pinctrl-zx279133.c.
+			 */
 			pwm_pins: pwm-pins {
 				function = "pwm";
 				pins = "p0-13", "p0-14";
@@ -247,6 +303,26 @@
 				function = "pon_ben";
 				pins = "p2-3";
 			};
+
+			ssp0_pins: ssp0-pins {
+				function = "ssp0";
+				pins = "p1-0", "p1-1", "p1-2", "p1-3", "p1-4";
+			};
+
+			pcie0_pins: pcie0-pins {
+				function = "pcie0";
+				pins = "p4-2", "p4-3";
+			};
+
+			pcie1_pins: pcie1-pins {
+				function = "pcie1";
+				pins = "p4-6", "p4-7";
+			};
+
+			pcie2_pins: pcie2-pins {
+				function = "pcie2";
+				pins = "p4-4", "p4-5";
+			};
 		};
 
 		gpio0: gpio@10d10000 {
@@ -255,6 +331,7 @@
 			interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 0 16>;
 			ngpios = <16>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
@@ -266,6 +343,7 @@
 			interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 16 16>;
 			ngpios = <16>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
@@ -277,6 +355,7 @@
 			interrupts = <GIC_SPI 37 IRQ_TYPE_LEVEL_HIGH>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 32 16>;
 			ngpios = <16>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
@@ -288,6 +367,7 @@
 			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 48 16>;
 			ngpios = <16>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
@@ -299,6 +379,7 @@
 			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
 			gpio-controller;
 			#gpio-cells = <2>;
+			gpio-ranges = <&pinctrl 0 64 8>;
 			ngpios = <8>;
 			interrupt-controller;
 			#interrupt-cells = <2>;
@@ -320,6 +401,8 @@
 			resets = <&lsp0_clk ZX279133_LSP_RESET_SPIFC>;
 			zte,spi-chipselect = <&lsp0_clk 0x3c 0x20000000>;
 			spi-max-frequency = <104000000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&spifc_pins>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -433,6 +516,8 @@
 				 <&lsp1_clk ZX279133_LSP1_CLK_MDIO0_WCLK>;
 			clock-names = "pclk", "wclk";
 			resets = <&lsp1_clk ZX279133_LSP1_RESET_MDIO0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&mdio0_pins>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -445,6 +530,8 @@
 				 <&lsp1_clk ZX279133_LSP1_CLK_MDIO1_WCLK>;
 			clock-names = "pclk", "wclk";
 			resets = <&lsp1_clk ZX279133_LSP1_RESET_MDIO1>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&mdio1_pins>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -462,6 +549,8 @@
 			assigned-clock-parents =
 				<&topcrm ZX279133_TOPCRM_CLK_LSP1_25M>;
 			clock-frequency = <100000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c0_pins>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -484,6 +573,20 @@
 			assigned-clock-parents =
 				<&topcrm ZX279133_TOPCRM_CLK_LSP1_25M>;
 			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		ssp0: spi@14f05000 {
+			compatible = "zte,zx279133-ssp";
+			reg = <0x0 0x14f05000 0x0 0x1000>;
+			clocks = <&lsp1_clk ZX279133_LSP1_CLK_SSP0_PCLK>,
+				 <&lsp1_clk ZX279133_LSP1_CLK_SSP0_WCLK>;
+			clock-names = "pclk", "wclk";
+			resets = <&lsp1_clk ZX279133_LSP1_RESET_SSP0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&ssp0_pins>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -666,8 +769,9 @@
 			      <0x0 0x006000c4 0x0 0x4>;
 			reg-names = "csr", "phy", "dbi", "config", "msi", "sys", "top", "spimode";
 			clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
-				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
-			clock-names = "pclk", "cci_aclk";
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>,
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_REF>;
+			clock-names = "pclk", "cci_aclk", "ref";
 			resets = <&top_reset ZX279133_TOP_RESET_PCIE_PHY>;
 			reset-names = "phy";
 			ranges = <0x01000000 0x0 0x2f000000 0x0 0x2f000000 0x0 0x00100000>,
@@ -720,8 +824,9 @@
 			      <0x0 0x006000e0 0x0 0x4>;
 			reg-names = "csr", "phy", "dbi", "config", "msi", "sys", "top", "spimode";
 			clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
-				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
-			clock-names = "pclk", "cci_aclk";
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>,
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_REF>;
+			clock-names = "pclk", "cci_aclk", "ref";
 			resets = <&top_reset ZX279133_TOP_RESET_PCIE_PHY>;
 			reset-names = "phy";
 			ranges = <0x01000000 0x0 0x4f000000 0x0 0x4f000000 0x0 0x00100000>,
@@ -774,8 +879,9 @@
 			      <0x0 0x006000d0 0x0 0x4>;
 			reg-names = "csr", "phy", "dbi", "config", "msi", "sys", "top", "spimode";
 			clocks = <&topcrm ZX279133_TOPCRM_CLK_PCIE_PCLK>,
-				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>;
-			clock-names = "pclk", "cci_aclk";
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_CCI_ACLK>,
+				 <&topcrm ZX279133_TOPCRM_CLK_PCIE_REF>;
+			clock-names = "pclk", "cci_aclk", "ref";
 			resets = <&top_reset ZX279133_TOP_RESET_PCIE_PHY>;
 			reset-names = "phy";
 			ranges = <0x01000000 0x0 0x3f000000 0x0 0x3f000000 0x0 0x00100000>,

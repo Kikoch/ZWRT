@@ -1,6 +1,6 @@
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2516,6 +2516,24 @@
+@@ -2553,6 +2553,24 @@
  		zx279133_idm_tx_flush_queue_locked(eth, i);
  }
  
@@ -25,7 +25,7 @@
  unsigned int zx279133_idm_tx_reclaim_queue_locked(struct zx279133_eth *eth,
  						  unsigned int queue)
  {
-@@ -2524,8 +2542,13 @@
+@@ -2561,8 +2579,13 @@
  	u16 done = readl(eth->base + ZX279133_IDM_BASE + done_reg) & 0xffff;
  	u16 completed = done - tx->done;
  	u16 reclaimed;
@@ -41,7 +41,7 @@
  	u16 xsk_completed = 0;
  
  	eth->tx_reclaim_polls++;
-@@ -2545,17 +2568,28 @@
+@@ -2582,17 +2605,28 @@
  
  		if (slot->skb) {
  			struct net_device *ndev = slot->ndev;
@@ -75,7 +75,7 @@
  			}
  			dev_consume_skb_any(slot->skb);
  		} else if (slot->xdpf) {
-@@ -2576,6 +2610,12 @@
+@@ -2613,6 +2647,12 @@
  					   (ZX279133_IDM_TX_DEPTH - 1);
  		tx->pending--;
  	}

@@ -318,45 +318,62 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  }
  
  int zx279133_xpcs_set_bypass(struct zx279133_eth *eth, bool enabled)
-@@ -605,12 +643,27 @@
- 		 * 2500BASE-X -> SGMII). Re-arm Uni SerDes here once after a
- 		 * mode switch to match the OEM silicon ordering.
- 		 */
+@@ -591,26 +629,31 @@
+ 	if (!eth->serdes)
+ 		return 0;
+ 
++	if (!eth->is_zx279132 &&
++	    (eth->primary_xmac_index != 0 || eth->zx201_tagging))
++		return 0;
++
++	/*
++	 * OEM sg351/np_133.ko:xmac_{sgmii,2pt5gbase_x}_conf() and
++	 * plat_132.ko:phy_rlt8226_check verify NPPT_GLB_LINK_STATUS (0x84
++	 * BIT(primary_xmac_index): BIT(0) on ZX279133 XMAC0, BIT(1) on
++	 * ZX279132 XMAC1). When no SerDes mode switch is pending and XPCS is
++	 * already linked, take the zero-bounce fast path; otherwise re-arm
++	 * Uni-SerDes to recover XPCS/SerDes RX/TX lock.
++	 */
++	if (!eth->serdes_rearm_needed) {
++		readl_poll_timeout(eth->base + 0x84, xmac_link,
++				   xmac_link & BIT(eth->primary_xmac_index),
++				   1000, 20000);
++		if (xmac_link & BIT(eth->primary_xmac_index))
++			return 0;
++	}
++
+ 	if (eth->is_zx279132) {
+ 		link_timeout_us = 1000000;
+ 	} else {
+-		/*
+-		 * OEM sg351/np_133.ko:xmac_{sgmii,2pt5gbase_x}_conf() always
+-		 * runs uni_serdes_init() after xpcs_*_mode_conf(), XMAC
+-		 * programming, and byPassEnableSet(1) + 2 ms delay. Under
+-		 * phylink, mac_prepare() powers on Uni SerDes BEFORE
+-		 * xpcs_pre_config() (xpcs_soft_reset) and mac_link_up()
+-		 * (xpcs_*_quirk), leaving XPCS0/Uni-SerDes RX out of sync on
+-		 * the first link-up after a SerDes interface switch (e.g.
+-		 * 2500BASE-X -> SGMII). Re-arm Uni SerDes here once after a
+-		 * mode switch to match the OEM silicon ordering.
+-		 */
 -		if (!eth->serdes_rearm_needed || eth->primary_xmac_index != 0 ||
 -		    eth->zx201_tagging)
-+		if (eth->primary_xmac_index != 0 || eth->zx201_tagging)
- 			return 0;
- 
-+		/*
-+		 * Even without a SerDes interface mode switch (e.g. cold boot
-+		 * or PHY LPOWER down->up where the peer turned its SerDes off
-+		 * and back on), verify NPPT_GLB_LINK_STATUS (0x84 BIT(0)) per
-+		 * OEM plat_132.ko:phy_rlt8226_check. Take the zero-bounce fast
-+		 * path when XPCS0 is already linked; otherwise fall through and
-+		 * re-arm Uni-SerDes to recover RX/TX sync.
-+		 */
-+		if (!eth->serdes_rearm_needed) {
-+			readl_poll_timeout(eth->base + 0x84, xmac_link,
-+					   xmac_link & BIT(eth->primary_xmac_index),
-+					   1000, 20000);
-+			if (xmac_link & BIT(eth->primary_xmac_index))
-+				return 0;
-+		}
-+
+-			return 0;
+-
  		usleep_range(2000, 2500);
 -		link_timeout_us = 50000;
 +		link_timeout_us = 200000;
  	}
  
  	if (eth->serdes_powered) {
-@@ -631,9 +684,23 @@
+@@ -631,9 +674,23 @@
  	readl_poll_timeout(eth->base + 0x84, xmac_link,
  			   xmac_link & BIT(eth->primary_xmac_index),
  			   1000, link_timeout_us);
 -	dev_dbg(eth->dev, "%s XMAC%u %s post-uni link=%#x\n",
 -		eth->is_zx279132 ? "ZX279132" : "ZX279133",
 -		eth->primary_xmac_index, mode, xmac_link);
-+	if (!eth->is_zx279132 && !(xmac_link & BIT(eth->primary_xmac_index))) {
++	if (!(xmac_link & BIT(eth->primary_xmac_index))) {
 +		dev_warn(eth->dev,
 +			 "XMAC%u %s XPCS link down after Uni-SerDes rearm (0x84=%#x vend2 bmcr=%#x bmsr=%#x dig1=%#x an_ctrl=%#x an_sts=%#x)\n",
 +			 eth->primary_xmac_index, mode, xmac_link,
@@ -376,7 +393,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	return 0;
  }
  
-@@ -732,6 +799,15 @@
+@@ -732,6 +789,15 @@
  		goto out_restore_gate;
  
  	ret = zx279133_xpcs_set_bypass(eth, true);
@@ -392,7 +409,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  	if (ret)
  		goto out_restore_gate;
  
-@@ -804,6 +880,29 @@
+@@ -804,6 +870,29 @@
  	zx279133_wan_port_schedule_sync(eth);
  }
  
@@ -422,7 +439,7 @@ and re-attach bugs uncovered on ZTE ZXHN G7615V2 (Issues #105 c2, #164):
  static void zx279133_mac_link_up(struct phylink_config *config,
  				 struct phy_device *phy, unsigned int mode,
  				phy_interface_t interface, int speed, int duplex,
-@@ -826,16 +925,9 @@
+@@ -826,16 +915,9 @@
  			goto out_unlock;
  		}
  

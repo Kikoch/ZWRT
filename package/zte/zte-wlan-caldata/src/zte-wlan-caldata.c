@@ -3,12 +3,15 @@
  * zte-wlan-caldata.c - Read-only MT7916/MT7915 factory calibration extractor
  *                      for ZTE ZX279133 / ZX279132 ONUs.
  *
- * Supports both factory "wlan" MTD partition layouts without mounting JFFS2 RW
- * or touching flash state:
+ * Supports factory "wlan" / "wlan_ext" / "usercfg" MTD partition layouts across
+ * both CU (caldata in "wlan") and CT / Syzygy prod-single-104 (caldata in
+ * "wlan_ext" @ 0x900000, paramtag in "wlan" @ 0x700000) without mounting JFFS2
+ * RW or touching flash state:
  *  1. Raw EEPROM binary at offset 0 (starting with little-endian 0x7916/0x7915).
- *  2. JFFS2 filesystem containing "/caldata" (across COMPR_NONE / COMPR_ZERO /
- *     COMPR_RTIME / COMPR_ZLIB inode fragments), verified with JFFS2 CRC32
- *     (init=0, no final XOR) so obsolete or corrupt flash nodes are skipped.
+ *  2. JFFS2 filesystem containing "/caldata" or "/MT7916_EEPROM.bin" (across
+ *     COMPR_NONE / COMPR_ZERO / COMPR_RTIME / COMPR_ZLIB inode fragments),
+ *     verified with JFFS2 CRC32 (init=0, no final XOR) so obsolete or corrupt
+ *     flash nodes are skipped.
  *
  * Race-free character node access: resolves "/sys/class/mtd/mtdX/name", using
  * "/dev/mtdX" when present or creating an ephemeral read-only character node
@@ -17,9 +20,14 @@
  * When the extracted EEPROM contains an unprogrammed or MediaTek SDK
  * placeholder MAC at 0x04..0x09 (MT_EE_MAC_ADDR, Band 0 2.4G) or 0x0a..0x0f
  * (MT_EE_MAC_ADDR2, Band 1 5G), patches ONLY the staged RAM buffer to
- * LA(factory_mac + 16) and LA(factory_mac + 32) derived from "parameter tags"
- * (TAGH0201 tag 0x0100), keeping flash 100% untouched.
+ * LA(factory_mac + 16) and LA(factory_mac + 32) derived from JFFS2 "/paramtag"
+ * or raw TAGH0201 tag 0x0100 across "parameter tags" / "wlan" / "wlan_ext"
+ * (including concatenated "parameter tags" + "wlan" split-JFFS2 fallback),
+ * keeping flash 100% untouched.
  */
+
+#define _DEFAULT_SOURCE
+#define _XOPEN_SOURCE 700
 
 #include <dirent.h>
 #include <errno.h>
@@ -295,10 +303,11 @@ static uint8_t *slurp_mtd_by_name(const char *want_name, size_t *out_len,
 
 		snprintf(dev_path, sizeof(dev_path), "/dev/%s", de->d_name);
 		if (desc_out && desc_sz > 0)
-			snprintf(desc_out, desc_sz, "%s", dev_path);
+			snprintf(desc_out, desc_sz, "%.192s(%.64s)", dev_path, want_name);
 
 		fd = open(dev_path, O_RDONLY | O_CLOEXEC);
 		if (fd < 0) {
+#ifdef __linux__
 			unsigned int maj = 0, min = 0;
 
 			snprintf(sys_path, sizeof(sys_path),
@@ -323,6 +332,7 @@ static uint8_t *slurp_mtd_by_name(const char *want_name, size_t *out_len,
 				}
 				fclose(fp);
 			}
+#endif
 		}
 
 		closedir(dir);
@@ -335,204 +345,6 @@ static uint8_t *slurp_mtd_by_name(const char *want_name, size_t *out_len,
 
 	closedir(dir);
 	return NULL;
-}
-
-static int tagh_valid_hdr(const uint8_t *b, size_t pos, size_t n)
-{
-	uint16_t t, l, m;
-
-	if (pos + 6 > n)
-		return 0;
-	t = (uint16_t)(b[pos] | ((uint16_t)b[pos + 1] << 8));
-	l = (uint16_t)(b[pos + 2] | ((uint16_t)b[pos + 3] << 8));
-	m = (uint16_t)(b[pos + 4] | ((uint16_t)b[pos + 5] << 8));
-	return t > 0 && t < 65535U && l > 0 && l <= 256U &&
-	       l == m && (pos + 6 + l <= n);
-}
-
-static int parse_tagh0201_mac(const uint8_t *buf, size_t len, uint8_t mac_out[6])
-{
-	static const uint8_t magic[8] = { 'T', 'A', 'G', 'H', '0', '2', '0', '1' };
-	ssize_t pos = -1;
-	uint8_t alt_mac[6] = { 0 };
-	int have_primary = 0, have_alt = 0;
-	size_t i, cur;
-
-	if (!buf || len < 26)
-		return -1;
-
-	for (i = 0; i + 20 <= len; i++) {
-		if (memcmp(buf + i, magic, 8) == 0)
-			pos = (ssize_t)(i + 20);
-	}
-	if (pos < 0)
-		return -1;
-
-	cur = (size_t)pos;
-	while (cur + 6 <= len) {
-		uint16_t tag, vlen;
-		const uint8_t *val;
-
-		if (!tagh_valid_hdr(buf, cur, len)) {
-			if (tagh_valid_hdr(buf, cur + 1, len))
-				cur += 1;
-			else if (tagh_valid_hdr(buf, cur + 2, len))
-				cur += 2;
-			else if (tagh_valid_hdr(buf, cur + 3, len))
-				cur += 3;
-			else
-				break;
-		}
-		tag = (uint16_t)(buf[cur] | ((uint16_t)buf[cur + 1] << 8));
-		vlen = (uint16_t)(buf[cur + 2] | ((uint16_t)buf[cur + 3] << 8));
-		val = buf + cur + 6;
-
-		if (tag == 256U && vlen >= 6U &&
-		    (val[0] & 0x01U) == 0U &&
-		    (val[0] | val[1] | val[2] | val[3] | val[4] | val[5]) != 0U) {
-			memcpy(mac_out, val, 6);
-			have_primary = 1;
-		} else if (tag == 32769U && vlen >= 6U &&
-			   (val[0] & 0x01U) == 0U &&
-			   (val[0] | val[1] | val[2] | val[3] | val[4] | val[5]) != 0U) {
-			memcpy(alt_mac, val, 6);
-			have_alt = 1;
-		}
-		cur += 6U + vlen;
-	}
-
-	if (have_primary)
-		return 0;
-	if (have_alt) {
-		memcpy(mac_out, alt_mac, 6);
-		return 0;
-	}
-	return -1;
-}
-
-static int read_sysfs_mac(const char *path, uint8_t mac_out[6])
-{
-	FILE *fp;
-	unsigned int b[6];
-	char line[64];
-	int i;
-
-	fp = fopen(path, "r");
-	if (!fp)
-		return -1;
-	if (!fgets(line, sizeof(line), fp)) {
-		fclose(fp);
-		return -1;
-	}
-	fclose(fp);
-
-	if (sscanf(line, "%02x:%02x:%02x:%02x:%02x:%02x",
-		   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
-		return -1;
-	if ((b[0] & 0x01U) != 0U ||
-	    (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]) == 0U)
-		return -1;
-
-	for (i = 0; i < 6; i++)
-		mac_out[i] = (uint8_t)b[i];
-	return 0;
-}
-
-static int read_board_factory_mac(uint8_t mac_out[6])
-{
-	static const char * const netdev_fallbacks[] = {
-		"/sys/class/net/pon/address",
-		"/sys/class/net/eth0/address",
-		"/sys/class/net/lan1/address",
-		"/sys/class/net/br-lan/address",
-	};
-	size_t plen = 0;
-	uint8_t *pbuf;
-	size_t i;
-
-	pbuf = slurp_mtd_by_name("parameter tags", &plen, NULL, 0);
-	if (pbuf) {
-		int rc = parse_tagh0201_mac(pbuf, plen, mac_out);
-
-		free(pbuf);
-		if (rc == 0)
-			return 0;
-	}
-
-	for (i = 0; i < sizeof(netdev_fallbacks) / sizeof(netdev_fallbacks[0]); i++) {
-		if (read_sysfs_mac(netdev_fallbacks[i], mac_out) == 0)
-			return 0;
-	}
-
-	return -1;
-}
-
-static int eeprom_mac_is_placeholder(const uint8_t *mac)
-{
-	/* Unprogrammed zero / multicast / all-0xff */
-	if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0U)
-		return 1;
-	if ((mac[0] & 0x01U) != 0U)
-		return 1;
-	/* MediaTek / Ralink SDK reference EEPROM OUI (e.g. 00:0c:43:26:60:00) */
-	if (mac[0] == 0x00U && mac[1] == 0x0cU && mac[2] == 0x43U)
-		return 1;
-	return 0;
-}
-
-static void derive_la_mac(const uint8_t base_mac[6], uint64_t add,
-			  uint8_t out_mac[6])
-{
-	uint64_t val = 0;
-	int i;
-
-	for (i = 0; i < 6; i++)
-		val = (val << 8) | base_mac[i];
-	val = (val + add) & 0xffffffffffffULL;
-	for (i = 5; i >= 0; i--) {
-		out_mac[i] = (uint8_t)(val & 0xffULL);
-		val >>= 8;
-	}
-	/* Set locally-administered bit (0x02) and clear multicast bit (0x01) */
-	out_mac[0] = (uint8_t)((out_mac[0] | 0x02U) & 0xfeU);
-}
-
-static void maybe_patch_placeholder_mac(uint8_t *cal_buf, size_t cal_len)
-{
-	uint8_t base_mac[6], mac_2g[6], mac_5g[6];
-	int need_2g, need_5g;
-
-	if (!cal_buf || cal_len < MT_EE_MAC_ADDR2 + 6U)
-		return;
-
-	need_2g = eeprom_mac_is_placeholder(&cal_buf[MT_EE_MAC_ADDR]);
-	need_5g = eeprom_mac_is_placeholder(&cal_buf[MT_EE_MAC_ADDR2]);
-	if (!need_2g && !need_5g)
-		return;
-	if (read_board_factory_mac(base_mac) != 0)
-		return;
-
-	if (need_2g) {
-		derive_la_mac(base_mac, ZTE_WIFI_2G_MAC_OFFSET, mac_2g);
-		printf("zte-wlan-caldata: seeded Band0 MAC (0x04) "
-		       "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x\n",
-		       cal_buf[4], cal_buf[5], cal_buf[6],
-		       cal_buf[7], cal_buf[8], cal_buf[9],
-		       mac_2g[0], mac_2g[1], mac_2g[2],
-		       mac_2g[3], mac_2g[4], mac_2g[5]);
-		memcpy(&cal_buf[MT_EE_MAC_ADDR], mac_2g, 6);
-	}
-
-	if (need_5g) {
-		derive_la_mac(base_mac, ZTE_WIFI_5G_MAC_OFFSET, mac_5g);
-		printf("zte-wlan-caldata: seeded Band1 MAC (0x0a) "
-		       "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x\n",
-		       cal_buf[10], cal_buf[11], cal_buf[12],
-		       cal_buf[13], cal_buf[14], cal_buf[15],
-		       mac_5g[0], mac_5g[1], mac_5g[2],
-		       mac_5g[3], mac_5g[4], mac_5g[5]);
-		memcpy(&cal_buf[MT_EE_MAC_ADDR2], mac_5g, 6);
-	}
 }
 
 static int cmp_inode_frag(const void *a, const void *b)
@@ -586,6 +398,7 @@ static uint8_t *extract_jffs2_file(const uint8_t *buf, size_t len,
 			if (sizeof(*rd) + rd->nsize <= un->totlen &&
 			    jffs2_crc32(rd, sizeof(*rd) - 8) == rd->node_crc &&
 			    jffs2_crc32(nm, rd->nsize) == rd->name_crc &&
+			    rd->ino != 0 &&
 			    rd->nsize == name_len &&
 			    memcmp(nm, target_name, name_len) == 0 &&
 			    rd->version >= best_dirent_ver) {
@@ -664,11 +477,25 @@ static uint8_t *extract_jffs2_file(const uint8_t *buf, size_t len,
 	}
 
 	qsort(frags, frag_cnt, sizeof(*frags), cmp_inode_frag);
-	file_size = frags[frag_cnt - 1].isize;
-	for (i = 0; i < frag_cnt; i++) {
-		if (frags[i].offset + frags[i].dsize > file_size &&
-		    frags[i].isize > file_size)
-			file_size = frags[i].isize;
+	i = 0;
+	{
+		size_t k;
+
+		for (k = 0; k < frag_cnt; k++) {
+			if (frags[k].isize == 0 && frags[k].dsize == 0)
+				i = k + 1;
+		}
+		if (i >= frag_cnt) {
+			free(frags);
+			return NULL;
+		}
+		file_size = frags[frag_cnt - 1].isize;
+		for (k = i; k < frag_cnt; k++) {
+			if (frags[k].offset + frags[k].dsize > file_size &&
+			    frags[k].isize > file_size &&
+			    frags[k].version == frags[frag_cnt - 1].version)
+				file_size = frags[k].isize;
+		}
 	}
 
 	if (file_size == 0 || file_size > MAX_CALDATA_BYTES) {
@@ -682,7 +509,7 @@ static uint8_t *extract_jffs2_file(const uint8_t *buf, size_t len,
 		return NULL;
 	}
 
-	for (i = 0; i < frag_cnt; i++) {
+	for (; i < frag_cnt; i++) {
 		const struct inode_frag *f = &frags[i];
 		uint32_t dlen = f->dsize;
 
@@ -744,6 +571,482 @@ err_out:
 	return NULL;
 }
 
+static int tagh_valid_hdr(const uint8_t *b, size_t pos, size_t n)
+{
+	uint16_t t, l, m;
+
+	if (pos + 6 > n)
+		return 0;
+	t = (uint16_t)(b[pos] | ((uint16_t)b[pos + 1] << 8));
+	l = (uint16_t)(b[pos + 2] | ((uint16_t)b[pos + 3] << 8));
+	m = (uint16_t)(b[pos + 4] | ((uint16_t)b[pos + 5] << 8));
+	return t > 0 && t < 65535U && l > 0 && l <= 256U &&
+	       l == m && (pos + 6 + l <= n);
+}
+
+static int tagh_seek_hdr(const uint8_t *b, size_t *pos_io, size_t n)
+{
+	size_t p = *pos_io;
+
+	if (tagh_valid_hdr(b, p, n))
+		return 1;
+	if (tagh_valid_hdr(b, p + 1U, n)) {
+		*pos_io = p + 1U;
+		return 1;
+	}
+	if (tagh_valid_hdr(b, p + 2U, n)) {
+		*pos_io = p + 2U;
+		return 1;
+	}
+	if (tagh_valid_hdr(b, p + 3U, n)) {
+		*pos_io = p + 3U;
+		return 1;
+	}
+	return 0;
+}
+
+static int parse_tagh0201_mac(const uint8_t *buf, size_t len, uint8_t mac_out[6])
+{
+	static const uint8_t magic[8] = { 'T', 'A', 'G', 'H', '0', '2', '0', '1' };
+	size_t off, best_off = 0, best_end = 0;
+	int best_cnt = 0;
+	uint8_t alt_mac[6];
+	int have_primary = 0, have_alt = 0;
+	size_t cur;
+
+	for (off = 0; off + 26U <= len; off++) {
+		size_t p, end;
+		int cnt = 0;
+
+		if (memcmp(buf + off, magic, sizeof(magic)) != 0)
+			continue;
+
+		p = off + 20U;
+		end = p;
+		while (cnt < 256 && tagh_seek_hdr(buf, &p, len)) {
+			uint16_t l = (uint16_t)(buf[p + 2] |
+						((uint16_t)buf[p + 3] << 8));
+			p += 6U + l;
+			end = p;
+			cnt++;
+		}
+
+		if (cnt > 0 && cnt >= best_cnt) {
+			best_cnt = cnt;
+			best_off = off;
+			best_end = end;
+		}
+	}
+
+	if (best_cnt == 0)
+		return -1;
+
+	cur = best_off + 20U;
+	while (cur + 6 <= best_end) {
+		uint16_t tag, vlen;
+		const uint8_t *val;
+
+		if (!tagh_seek_hdr(buf, &cur, best_end))
+			break;
+
+		tag = (uint16_t)(buf[cur] | ((uint16_t)buf[cur + 1] << 8));
+		vlen = (uint16_t)(buf[cur + 2] | ((uint16_t)buf[cur + 3] << 8));
+		val = buf + cur + 6;
+
+		if (tag == 256U && vlen >= 6U &&
+		    (val[0] & 0x01U) == 0U &&
+		    (val[0] | val[1] | val[2] | val[3] | val[4] | val[5]) != 0U) {
+			memcpy(mac_out, val, 6);
+			have_primary = 1;
+		} else if (tag == 32769U && vlen >= 6U &&
+			   (val[0] & 0x01U) == 0U &&
+			   (val[0] | val[1] | val[2] | val[3] | val[4] | val[5]) != 0U) {
+			memcpy(alt_mac, val, 6);
+			have_alt = 1;
+		}
+		cur += 6U + vlen;
+	}
+
+	if (have_primary)
+		return 0;
+	if (have_alt) {
+		memcpy(mac_out, alt_mac, 6);
+		return 0;
+	}
+	return -1;
+}
+
+static int parse_mac_from_part_buf(const uint8_t *buf, size_t len,
+				   uint8_t mac_out[6])
+{
+	size_t pt_len = 0;
+	uint8_t *pt_buf;
+
+	if (!buf || len < 26)
+		return -1;
+
+	/*
+	 * Prefer JFFS2-extracted "/paramtag" first so ZLIB/RTIME-compressed
+	 * JFFS2 inodes and superseded JFFS2 eraseblocks never mask the active
+	 * factory TAGH0201 record, then fall back to raw TAGH0201 scanning.
+	 */
+	pt_buf = extract_jffs2_file(buf, len, "paramtag", &pt_len);
+	if (pt_buf) {
+		int rc = parse_tagh0201_mac(pt_buf, pt_len, mac_out);
+
+		free(pt_buf);
+		if (rc == 0)
+			return 0;
+	}
+
+	return parse_tagh0201_mac(buf, len, mac_out);
+}
+
+static int jffs2_buf_is_all_ff(const uint8_t *buf, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		if (buf[i] != 0xffU)
+			return 0;
+	}
+	return 1;
+}
+
+static int jffs2_half_has_split_orphans(const uint8_t *buf, size_t len)
+{
+	struct {
+		uint32_t pino;
+		uint32_t ino;
+		uint32_t ver;
+		uint8_t type;
+		char name[64];
+	} recs[256];
+	uint32_t dir_inos[256], ino_inos[256];
+	size_t nrecs = 0, ndir = 0, nino = 0, pos = 0, i, j;
+
+	if (!buf || len < sizeof(struct jffs2_unknown_node) ||
+	    jffs2_buf_is_all_ff(buf, len) || is_mtk_eeprom_magic(buf, len))
+		return 0;
+
+	while (pos + sizeof(struct jffs2_unknown_node) <= len) {
+		const struct jffs2_unknown_node *un =
+			(const struct jffs2_unknown_node *)(buf + pos);
+		uint32_t step;
+
+		if (un->magic != JFFS2_MAGIC_BITMASK ||
+		    un->totlen < sizeof(*un) ||
+		    pos + un->totlen > len ||
+		    jffs2_crc32(un, 8) != un->hdr_crc) {
+			pos += 4;
+			continue;
+		}
+
+		if (un->nodetype == JFFS2_NODETYPE_DIRENT &&
+		    un->totlen >= sizeof(struct jffs2_raw_dirent)) {
+			const struct jffs2_raw_dirent *rd =
+				(const struct jffs2_raw_dirent *)(buf + pos);
+			const char *nm = (const char *)(rd + 1);
+
+			if (sizeof(*rd) + rd->nsize <= un->totlen &&
+			    rd->nsize > 0 && rd->nsize < 64 &&
+			    jffs2_crc32(rd, sizeof(*rd) - 8) == rd->node_crc &&
+			    jffs2_crc32(nm, rd->nsize) == rd->name_crc) {
+				int found = -1;
+
+				for (i = 0; i < nrecs; i++) {
+					if (recs[i].pino == rd->pino &&
+					    strlen(recs[i].name) == rd->nsize &&
+					    memcmp(recs[i].name, nm, rd->nsize) == 0) {
+						found = (int)i;
+						break;
+					}
+				}
+				if (found >= 0) {
+					if (rd->version >= recs[found].ver) {
+						recs[found].ver = rd->version;
+						recs[found].ino = rd->ino;
+						recs[found].type = rd->type;
+					}
+				} else if (nrecs < 256) {
+					recs[nrecs].pino = rd->pino;
+					recs[nrecs].ino = rd->ino;
+					recs[nrecs].ver = rd->version;
+					recs[nrecs].type = rd->type;
+					memcpy(recs[nrecs].name, nm, rd->nsize);
+					recs[nrecs].name[rd->nsize] = '\0';
+					nrecs++;
+				}
+				if (rd->ino != 0) {
+					int dup = 0;
+
+					for (i = 0; i < ndir; i++) {
+						if (dir_inos[i] == rd->ino) {
+							dup = 1;
+							break;
+						}
+					}
+					if (!dup && ndir < 256)
+						dir_inos[ndir++] = rd->ino;
+				}
+			}
+		} else if (un->nodetype == JFFS2_NODETYPE_INODE &&
+			   un->totlen >= sizeof(struct jffs2_raw_inode)) {
+			const struct jffs2_raw_inode *ri =
+				(const struct jffs2_raw_inode *)(buf + pos);
+
+			if (ri->ino > 1U &&
+			    jffs2_crc32(ri, sizeof(*ri) - 8) == ri->node_crc) {
+				int dup = 0;
+
+				for (i = 0; i < nino; i++) {
+					if (ino_inos[i] == ri->ino) {
+						dup = 1;
+						break;
+					}
+				}
+				if (!dup && nino < 256)
+					ino_inos[nino++] = ri->ino;
+			}
+		}
+
+		step = (un->totlen + 3U) & ~3U;
+		pos += step ? step : 4;
+	}
+
+	for (i = 0; i < nrecs; i++) {
+		int have_ino = 0;
+
+		if (recs[i].ino == 0 || recs[i].type == 4U)
+			continue;
+		for (j = 0; j < nino; j++) {
+			if (ino_inos[j] == recs[i].ino) {
+				have_ino = 1;
+				break;
+			}
+		}
+		if (!have_ino)
+			return 1;
+	}
+
+	for (i = 0; i < nino; i++) {
+		int have_dir = 0;
+
+		for (j = 0; j < ndir; j++) {
+			if (dir_inos[j] == ino_inos[i]) {
+				have_dir = 1;
+				break;
+			}
+		}
+		if (!have_dir)
+			return 1;
+	}
+
+	return 0;
+}
+
+static int read_sysfs_mac(const char *path, uint8_t mac_out[6])
+{
+	FILE *fp;
+	unsigned int b[6];
+	char line[64];
+	int i;
+
+	fp = fopen(path, "r");
+	if (!fp)
+		return -1;
+	if (!fgets(line, sizeof(line), fp)) {
+		fclose(fp);
+		return -1;
+	}
+	fclose(fp);
+
+	if (sscanf(line, "%02x:%02x:%02x:%02x:%02x:%02x",
+		   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+		return -1;
+	if ((b[0] & 0x01U) != 0U ||
+	    (b[0] | b[1] | b[2] | b[3] | b[4] | b[5]) == 0U)
+		return -1;
+
+	for (i = 0; i < 6; i++)
+		mac_out[i] = (uint8_t)b[i];
+	return 0;
+}
+
+static int read_board_factory_mac(const char *param_override,
+				  const uint8_t *cur_part_buf,
+				  size_t cur_part_len,
+				  uint8_t mac_out[6])
+{
+	static const char * const param_mtds[] = {
+		"parameter tags",
+		"parameter_tags",
+		"tagparam",
+		"wlan",
+		"wlan_ext",
+		"usercfg",
+	};
+	static const char * const netdev_fallbacks[] = {
+		"/sys/class/net/pon/address",
+		"/sys/class/net/eth0/address",
+		"/sys/class/net/lan1/address",
+		"/sys/class/net/br-lan/address",
+	};
+	size_t i;
+
+	if (param_override && *param_override) {
+		size_t plen = 0;
+		uint8_t *pbuf = slurp_readonly(param_override, &plen);
+
+		if (pbuf) {
+			int rc = parse_mac_from_part_buf(pbuf, plen, mac_out);
+
+			free(pbuf);
+			if (rc == 0)
+				return 0;
+		}
+	}
+
+	for (i = 0; i < sizeof(param_mtds) / sizeof(param_mtds[0]); i++) {
+		size_t plen = 0;
+		uint8_t *pbuf = slurp_mtd_by_name(param_mtds[i], &plen, NULL, 0);
+
+		if (pbuf) {
+			int rc = parse_mac_from_part_buf(pbuf, plen, mac_out);
+
+			free(pbuf);
+			if (rc == 0)
+				return 0;
+		}
+	}
+
+	/*
+	 * Split-JFFS2 defense-in-depth for Syzygy prod-single-104 where OEM
+	 * 4 MiB mtd3 ("parameter tags" 0x500000..0x900000) is split into 2 MiB
+	 * "parameter tags" + 2 MiB "wlan": concatenate ONLY when at least one
+	 * half contains unresolved split JFFS2 orphans across the 2 MiB boundary
+	 * (preventing cross-filesystem ino=2 collisions on independent partitions).
+	 */
+	{
+		size_t len_a = 0, len_b = 0;
+		uint8_t *buf_a = slurp_mtd_by_name("parameter tags", &len_a, NULL, 0);
+		uint8_t *buf_b = slurp_mtd_by_name("wlan", &len_b, NULL, 0);
+
+		if (buf_a && buf_b && len_a > 0 && len_b > 0 &&
+		    len_a <= MAX_WLAN_PART_BYTES &&
+		    len_b <= MAX_WLAN_PART_BYTES &&
+		    !jffs2_buf_is_all_ff(buf_a, len_a) &&
+		    !jffs2_buf_is_all_ff(buf_b, len_b) &&
+		    !is_mtk_eeprom_magic(buf_a, len_a) &&
+		    !is_mtk_eeprom_magic(buf_b, len_b) &&
+		    (jffs2_half_has_split_orphans(buf_a, len_a) ||
+		     jffs2_half_has_split_orphans(buf_b, len_b))) {
+			uint8_t *cat = malloc(len_a + len_b);
+
+			if (cat) {
+				int rc;
+
+				memcpy(cat, buf_a, len_a);
+				memcpy(cat + len_a, buf_b, len_b);
+				rc = parse_mac_from_part_buf(cat, len_a + len_b,
+							     mac_out);
+				free(cat);
+				if (rc == 0) {
+					free(buf_a);
+					free(buf_b);
+					return 0;
+				}
+			}
+		}
+		free(buf_a);
+		free(buf_b);
+	}
+
+	/* Also inspect the active caldata partition buffer (e.g. CT wlan_ext) */
+	if (cur_part_buf &&
+	    parse_mac_from_part_buf(cur_part_buf, cur_part_len, mac_out) == 0)
+		return 0;
+
+	for (i = 0; i < sizeof(netdev_fallbacks) / sizeof(netdev_fallbacks[0]); i++) {
+		if (read_sysfs_mac(netdev_fallbacks[i], mac_out) == 0)
+			return 0;
+	}
+
+	return -1;
+}
+
+static int eeprom_mac_is_placeholder(const uint8_t *mac)
+{
+	/* Unprogrammed zero / multicast / all-0xff */
+	if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0U)
+		return 1;
+	if ((mac[0] & 0x01U) != 0U)
+		return 1;
+	/* MediaTek / Ralink SDK reference EEPROM OUI (e.g. 00:0c:43:26:60:00) */
+	if (mac[0] == 0x00U && mac[1] == 0x0cU && mac[2] == 0x43U)
+		return 1;
+	return 0;
+}
+
+static void derive_la_mac(const uint8_t base_mac[6], uint64_t add,
+			  uint8_t out_mac[6])
+{
+	uint64_t val = 0;
+	int i;
+
+	for (i = 0; i < 6; i++)
+		val = (val << 8) | base_mac[i];
+	val = (val + add) & 0xffffffffffffULL;
+	for (i = 5; i >= 0; i--) {
+		out_mac[i] = (uint8_t)(val & 0xffULL);
+		val >>= 8;
+	}
+	/* Set locally-administered bit (0x02) and clear multicast bit (0x01) */
+	out_mac[0] = (uint8_t)((out_mac[0] | 0x02U) & 0xfeU);
+}
+
+static void maybe_patch_placeholder_mac(uint8_t *cal_buf, size_t cal_len,
+					const char *param_override,
+					const uint8_t *part_buf,
+					size_t part_len)
+{
+	uint8_t base_mac[6], mac_2g[6], mac_5g[6];
+	int need_2g, need_5g;
+
+	if (!cal_buf || cal_len < MT_EE_MAC_ADDR2 + 6U)
+		return;
+
+	need_2g = eeprom_mac_is_placeholder(&cal_buf[MT_EE_MAC_ADDR]);
+	need_5g = eeprom_mac_is_placeholder(&cal_buf[MT_EE_MAC_ADDR2]);
+	if (!need_2g && !need_5g)
+		return;
+	if (read_board_factory_mac(param_override, part_buf, part_len,
+				   base_mac) != 0)
+		return;
+
+	if (need_2g) {
+		derive_la_mac(base_mac, ZTE_WIFI_2G_MAC_OFFSET, mac_2g);
+		printf("zte-wlan-caldata: seeded Band0 MAC (0x04) "
+		       "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x\n",
+		       cal_buf[4], cal_buf[5], cal_buf[6],
+		       cal_buf[7], cal_buf[8], cal_buf[9],
+		       mac_2g[0], mac_2g[1], mac_2g[2],
+		       mac_2g[3], mac_2g[4], mac_2g[5]);
+		memcpy(&cal_buf[MT_EE_MAC_ADDR], mac_2g, 6);
+	}
+
+	if (need_5g) {
+		derive_la_mac(base_mac, ZTE_WIFI_5G_MAC_OFFSET, mac_5g);
+		printf("zte-wlan-caldata: seeded Band1 MAC (0x0a) "
+		       "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x\n",
+		       cal_buf[10], cal_buf[11], cal_buf[12],
+		       cal_buf[13], cal_buf[14], cal_buf[15],
+		       mac_5g[0], mac_5g[1], mac_5g[2],
+		       mac_5g[3], mac_5g[4], mac_5g[5]);
+		memcpy(&cal_buf[MT_EE_MAC_ADDR2], mac_5g, 6);
+	}
+}
+
 static int write_atomic(const char *out_path, const uint8_t *data, size_t len)
 {
 	char tmp_path[512];
@@ -784,59 +1087,19 @@ static int write_atomic(const char *out_path, const uint8_t *data, size_t len)
 	return 0;
 }
 
-int main(int argc, char **argv)
+static int extract_from_part_buf(uint8_t *part_buf, size_t part_len,
+				 const char *src_desc,
+				 const char *jffs2_name,
+				 const char *param_override,
+				 const char *out_path,
+				 const char *mt76_eeprom_path)
 {
-	const char *in_path = NULL;
-	const char *out_path = NULL;
-	const char *mt76_eeprom_path = NULL;
-	const char *jffs2_name = "caldata";
-	char mtd_desc[300] = "mtd:wlan";
-	uint8_t *part_buf = NULL;
 	uint8_t *cal_buf = NULL;
-	size_t part_len = 0, cal_len = 0;
-	int opt, ret = 1;
+	size_t cal_len = 0;
+	int ret = 0;
 
-	while ((opt = getopt(argc, argv, "i:o:e:n:")) != -1) {
-		switch (opt) {
-		case 'i':
-			in_path = optarg;
-			break;
-		case 'o':
-			out_path = optarg;
-			break;
-		case 'e':
-			mt76_eeprom_path = optarg;
-			break;
-		case 'n':
-			jffs2_name = optarg;
-			break;
-		default:
-			fprintf(stderr,
-				"Usage: %s [-i mtd_or_file] [-n jffs2_name] [-o full_caldata] [-e mt76_4k_eeprom]\n",
-				argv[0]);
-			return 2;
-		}
-	}
-
-	if (!out_path && !mt76_eeprom_path) {
-		fprintf(stderr,
-			"zte-wlan-caldata: missing -o <full_caldata> or -e <mt76_4k_eeprom>\n");
-		return 2;
-	}
-
-	if (in_path) {
-		part_buf = slurp_readonly(in_path, &part_len);
-	} else {
-		part_buf = slurp_mtd_by_name("wlan", &part_len,
-					     mtd_desc, sizeof(mtd_desc));
-		in_path = mtd_desc;
-	}
-
-	if (!part_buf || part_len < 4096) {
-		fprintf(stderr, "zte-wlan-caldata: failed to read %s\n", in_path);
-		free(part_buf);
-		return 1;
-	}
+	if (!part_buf || part_len < 4096)
+		return -1;
 
 	/* Case 1: Raw MT7916/MT7915 EEPROM image at offset 0 */
 	if (is_mtk_eeprom_magic(part_buf, part_len)) {
@@ -857,26 +1120,25 @@ int main(int argc, char **argv)
 		else
 			cal_len = cap;
 
-		maybe_patch_placeholder_mac(part_buf, cal_len);
+		maybe_patch_placeholder_mac(part_buf, cal_len, param_override,
+					    part_buf, part_len);
 
-		ret = 0;
 		if (out_path) {
 			if (write_atomic(out_path, part_buf, cal_len) == 0) {
-				printf("zte-wlan-caldata: extracted raw EEPROM (%zu bytes, id=0x%02x%02x) -> %s\n",
-				       cal_len, part_buf[1], part_buf[0], out_path);
+				printf("zte-wlan-caldata: extracted raw EEPROM from %s (%zu bytes, id=0x%02x%02x) -> %s\n",
+				       src_desc, cal_len, part_buf[1], part_buf[0], out_path);
 			} else {
 				ret = 1;
 			}
 		}
 		if (ret == 0 && mt76_eeprom_path) {
 			if (write_atomic(mt76_eeprom_path, part_buf, 4096) == 0) {
-				printf("zte-wlan-caldata: extracted mt76 4K EEPROM (id=0x%02x%02x) -> %s\n",
-				       part_buf[1], part_buf[0], mt76_eeprom_path);
+				printf("zte-wlan-caldata: extracted mt76 4K EEPROM from %s (id=0x%02x%02x) -> %s\n",
+				       src_desc, part_buf[1], part_buf[0], mt76_eeprom_path);
 			} else {
 				ret = 1;
 			}
 		}
-		free(part_buf);
 		return ret;
 	}
 
@@ -887,35 +1149,125 @@ int main(int argc, char **argv)
 					     "MT7916_EEPROM.bin", &cal_len);
 
 	if (!cal_buf || cal_len < 4096 || !is_mtk_eeprom_magic(cal_buf, cal_len)) {
-		fprintf(stderr,
-			"zte-wlan-caldata: no valid MT7916 caldata found in %s\n",
-			in_path);
 		free(cal_buf);
-		free(part_buf);
-		return 1;
+		return -1;
 	}
 
-	maybe_patch_placeholder_mac(cal_buf, cal_len);
+	maybe_patch_placeholder_mac(cal_buf, cal_len, param_override,
+				    part_buf, part_len);
 
-	ret = 0;
 	if (out_path) {
 		if (write_atomic(out_path, cal_buf, cal_len) == 0) {
-			printf("zte-wlan-caldata: extracted JFFS2 %s (%zu bytes, id=0x%02x%02x) -> %s\n",
-			       jffs2_name, cal_len, cal_buf[1], cal_buf[0], out_path);
+			printf("zte-wlan-caldata: extracted JFFS2 %s from %s (%zu bytes, id=0x%02x%02x) -> %s\n",
+			       jffs2_name, src_desc, cal_len, cal_buf[1], cal_buf[0], out_path);
 		} else {
 			ret = 1;
 		}
 	}
 	if (ret == 0 && mt76_eeprom_path) {
 		if (write_atomic(mt76_eeprom_path, cal_buf, 4096) == 0) {
-			printf("zte-wlan-caldata: extracted mt76 4K EEPROM from JFFS2 %s (id=0x%02x%02x) -> %s\n",
-			       jffs2_name, cal_buf[1], cal_buf[0], mt76_eeprom_path);
+			printf("zte-wlan-caldata: extracted mt76 4K EEPROM from JFFS2 %s in %s (id=0x%02x%02x) -> %s\n",
+			       jffs2_name, src_desc, cal_buf[1], cal_buf[0], mt76_eeprom_path);
 		} else {
 			ret = 1;
 		}
 	}
 
 	free(cal_buf);
-	free(part_buf);
 	return ret;
+}
+
+int main(int argc, char **argv)
+{
+	static const char * const wlan_mtds[] = {
+		"wlan",
+		"wlan_ext",
+		"usercfg",
+	};
+	const char *in_path = NULL;
+	const char *param_path = NULL;
+	const char *out_path = NULL;
+	const char *mt76_eeprom_path = NULL;
+	const char *jffs2_name = "caldata";
+	int opt;
+	size_t i;
+
+	while ((opt = getopt(argc, argv, "i:p:o:e:n:")) != -1) {
+		switch (opt) {
+		case 'i':
+			in_path = optarg;
+			break;
+		case 'p':
+			param_path = optarg;
+			break;
+		case 'o':
+			out_path = optarg;
+			break;
+		case 'e':
+			mt76_eeprom_path = optarg;
+			break;
+		case 'n':
+			jffs2_name = optarg;
+			break;
+		default:
+			fprintf(stderr,
+				"Usage: %s [-i mtd_or_file] [-p param_file] [-n jffs2_name] [-o full_caldata] [-e mt76_4k_eeprom]\n",
+				argv[0]);
+			return 2;
+		}
+	}
+
+	if (!out_path && !mt76_eeprom_path) {
+		fprintf(stderr,
+			"zte-wlan-caldata: missing -o <full_caldata> or -e <mt76_4k_eeprom>\n");
+		return 2;
+	}
+
+	if (in_path) {
+		size_t part_len = 0;
+		uint8_t *part_buf = slurp_readonly(in_path, &part_len);
+		int rc;
+
+		if (!part_buf || part_len < 4096) {
+			fprintf(stderr, "zte-wlan-caldata: failed to read %s\n",
+				in_path);
+			free(part_buf);
+			return 1;
+		}
+		rc = extract_from_part_buf(part_buf, part_len, in_path,
+					   jffs2_name, param_path,
+					   out_path, mt76_eeprom_path);
+		free(part_buf);
+		if (rc < 0) {
+			fprintf(stderr,
+				"zte-wlan-caldata: no valid MT7916 caldata found in %s\n",
+				in_path);
+			return 1;
+		}
+		return rc;
+	}
+
+	for (i = 0; i < sizeof(wlan_mtds) / sizeof(wlan_mtds[0]); i++) {
+		char mtd_desc[300];
+		size_t part_len = 0;
+		uint8_t *part_buf;
+		int rc;
+
+		snprintf(mtd_desc, sizeof(mtd_desc), "mtd:%s", wlan_mtds[i]);
+		part_buf = slurp_mtd_by_name(wlan_mtds[i], &part_len,
+					     mtd_desc, sizeof(mtd_desc));
+		if (!part_buf)
+			continue;
+
+		rc = extract_from_part_buf(part_buf, part_len, mtd_desc,
+					   jffs2_name, param_path,
+					   out_path, mt76_eeprom_path);
+		free(part_buf);
+		if (rc >= 0)
+			return rc;
+	}
+
+	fprintf(stderr,
+		"zte-wlan-caldata: no valid MT7916 caldata found in wlan/wlan_ext/usercfg\n");
+	return 1;
 }

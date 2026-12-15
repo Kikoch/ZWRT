@@ -9,7 +9,7 @@ override LDFLAGS += -Wl,--gc-sections
 
 POND_OBJS := uci_cfg.o omci_mib.o omci_flow.o epon_oam.o main.o
 PONCTL_OBJS := uci_cfg.o ponctl.o
-PONCAL_OBJS := uci_cfg.o pon_calibrate.o pon_calib_bin.o
+PONCAL_OBJS := uci_cfg.o pon_calibrate.o pon_calib_bin.o pon_calib_jffs2.o
 
 all: zte-pond zte-ponctl zte-pon-calibrate
 
@@ -20,7 +20,7 @@ zte-ponctl: $(PONCTL_OBJS)
 	$(LD_CC) $(LDFLAGS) -o $@ $(PONCTL_OBJS) -lm
 
 zte-pon-calibrate: $(PONCAL_OBJS)
-	$(LD_CC) $(LDFLAGS) -o $@ $(PONCAL_OBJS) -lztecore -lm
+	$(LD_CC) $(LDFLAGS) -o $@ $(PONCAL_OBJS) -lztecore -lz -lm
 
 %.o: %.c zte_pond.h
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<

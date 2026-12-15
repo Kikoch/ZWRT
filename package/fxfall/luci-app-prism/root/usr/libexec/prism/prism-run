@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Lightweight procd core supervisor for Prism.
+# Inherits procd environment (GOMEMLIMIT/GOGC/NO_HW_SEC), limits, and stdio,
+# forwards SIGTERM/SIGINT cleanly on service stop, and immediately rolls back
+# Prism's nft/route/NPU dataplane to direct internet if the core exits
+# unexpectedly (e.g. OOM SIGKILL, crash, or fatal config error).
+
+RUNTIME_DIR="${PRISM_RUNTIME_DIR:-/var/run/prism}"
+PROG_CTL="${PRISM_CTL:-/usr/libexec/prism/prism-ctl}"
+CORE_TYPE="${1:-mihomo}"
+CORE_BIN="${2:-}"
+
+[ -n "$CORE_BIN" ] && [ -x "$CORE_BIN" ] || exit 127
+
+stopping=0
+child=""
+
+forward_stop() {
+	stopping=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null || true
+}
+
+trap 'forward_stop' TERM INT
+
+if [ "$CORE_TYPE" = "singbox" ]; then
+	"$CORE_BIN" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color &
+else
+	"$CORE_BIN" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml" &
+fi
+child="$!"
+
+rc=0
+while :; do
+	wait "$child"
+	rc=$?
+	if [ -n "$child" ] && kill -0 "$child" 2>/dev/null; then
+		# wait(1) was interrupted by a trapped signal (e.g. SIGTERM during stop);
+		# continue waiting so the core finishes graceful shutdown (cache.db flush).
+		continue
+	fi
+	break
+done
+
+if [ "$stopping" -eq 0 ] && [ -x "$PROG_CTL" ]; then
+	"$PROG_CTL" core-down "$rc" >/dev/null 2>&1 || true
+fi
+
+exit "$rc"

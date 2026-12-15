@@ -172,22 +172,16 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +$id: http://devicetree.org/schemas/clock/zte,zx279133-topcrm.yaml#
 +$schema: http://devicetree.org/meta-schemas/core.yaml#
 +
-+title: ZTE ZX279133 top clock and reset manager
++title: ZTE ZX279133 and ZX279132 top clock and reset manager
 +
 +maintainers:
 +  - cnjn <1779895255@qq.com>
 +
 +description:
-+  The top clock and reset manager (TOPCRM) supplies clocks to the ZX279133
-+  low-speed peripheral controllers, SPI flash controller, PVT temperature
-+  sensor, MDIO controllers, USB host controller, interconnect, and Cortex-A53
-+  CPUs and shared network hardware. Fixed PLL roots feed fixed-factor branches
-+  followed by read-only system, CCI, CPU, and network muxes. The system HCLK
-+  and PCLK use read-only even dividers. This preserves the firmware-selected
-+  boot topology without allowing Linux to reprogram a PLL, mux, or system
-+  divider. The PVT working clock uses a separate read-only divider followed by
-+  a gate. The provider also models the universal-SerDes and PON-SerDes PCLKs
-+  and the firmware-selected PON/NPPT working-clock path with a read-only mux.
++  The top clock and reset manager (TOPCRM) supplies clocks to the ZX279133 and
++  ZX279132 low-speed peripheral controllers, SPI flash controller, PVT
++  temperature sensor, MDIO controllers, USB and PCIe controllers, interconnect,
++  Cortex-A53 CPUs, and shared PON/NPPT network hardware.
 +
 +properties:
 +  compatible:
@@ -201,23 +195,29 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +          - const: syscon
 +
 +  reg:
-+    maxItems: 1
++    minItems: 1
++    maxItems: 2
++
++  reg-names:
++    items:
++      - const: topcrm
++      - const: cpu-pll
 +
 +  clocks:
-+    items:
-+      - description: 25 MHz oscillator
-+      - description: Fixed 2 GHz low-speed peripheral PLL root
-+      - description: Fixed 1.376256 GHz PLL root
-+      - description: Fixed 2.5 GHz FPP PLL root
-+      - description: Firmware-configured 2 GHz CPU PLL root
++    minItems: 4
++    maxItems: 5
 +
 +  clock-names:
++    minItems: 4
++    maxItems: 5
 +    items:
-+      - const: osc25m
-+      - const: pll-lsp
-+      - const: pll-1376m
-+      - const: pll-fpp
-+      - const: pll-cpu
++      enum:
++        - osc25m
++        - pll-lsp
++        - pll-1376m
++        - pll-fpp
++        - pll-cpu
++        - pll-2458m
 +
 +  '#clock-cells':
 +    const: 1
@@ -237,10 +237,10 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +  - |
 +    clock-controller@10e10000 {
 +        compatible = "zte,zx279133-topcrm", "syscon";
-+        reg = <0x10e10000 0x60>;
-+        clocks = <&osc25m>, <&pll_lsp>, <&pll_1376m>, <&pll_fpp>, <&pll_cpu>;
-+        clock-names = "osc25m", "pll-lsp", "pll-1376m", "pll-fpp",
-+                      "pll-cpu";
++        reg = <0x10e10000 0x60>, <0x10e10080 0x10>;
++        reg-names = "topcrm", "cpu-pll";
++        clocks = <&osc25m>, <&pll_lsp>, <&pll_1376m>, <&pll_fpp>;
++        clock-names = "osc25m", "pll-lsp", "pll-1376m", "pll-fpp";
 +        #clock-cells = <1>;
 +    };
 +
@@ -331,7 +331,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
  obj-y					+= actions/
 --- /dev/null
 +++ b/drivers/clk/clk-zx279133.c
-@@ -0,0 +1,1518 @@
+@@ -0,0 +1,1656 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -340,6 +340,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +#include <linux/io.h>
 +#include <linux/jiffies.h>
 +#include <linux/kernel.h>
++#include <linux/math64.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/of.h>
@@ -445,6 +446,10 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	ZX279133_PARENT_CLK32K,
 +	ZX279133_PARENT_CLK172M,
 +	ZX279133_PARENT_CLK_PON_125M,
++	ZX279132_PARENT_CLK154M,
++	ZX279132_PARENT_CLK308M,
++	ZX279132_PARENT_CLK615M,
++	ZX279132_PARENT_CLK1000M_LSP,
 +	ZX279133_PARENT_SYS_ACLK,
 +	ZX279133_PARENT_SYS_HCLK,
 +	ZX279133_PARENT_SYS_PCLK,
@@ -556,12 +561,50 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	[ZX279133_PARENT_CLK_PON_125M] = {
 +		.name = "clk_pon_125m", .fw_name = "pll-fpp", .mult = 1, .div = 20,
 +	},
++	[ZX279132_PARENT_CLK154M] = {
++		.name = "clk154m", .fw_name = "pll-2458m", .mult = 1, .div = 16,
++	},
++	[ZX279132_PARENT_CLK308M] = {
++		.name = "clk308m", .fw_name = "pll-2458m", .mult = 1, .div = 8,
++	},
++	[ZX279132_PARENT_CLK615M] = {
++		.name = "clk615m", .fw_name = "pll-2458m", .mult = 1, .div = 4,
++	},
++	[ZX279132_PARENT_CLK1000M_LSP] = {
++		.name = "clk1000m_lsp", .fw_name = "pll-lsp", .mult = 1, .div = 2,
++	},
++};
++
++static const struct zx279133_topcrm_factor_desc zx279132_clk32k_desc = {
++	.name = "clk32k768", .fw_name = "pll-2458m", .mult = 1, .div = 75000,
 +};
 +
 +/* ZX279133 stores the even divisor minus one. */
 +static const struct clk_div_table topcrm_even_div_table[] = {
 +	{ .val = 1, .div = 2 },
 +	{ .val = 3, .div = 4 },
++	{ }
++};
++
++/* ZX279132 clk5m (TOPCRM + 0x58 [4:0]): 5-bit even-divider on clk50m. */
++static const struct clk_div_table zx279132_clk5m_even_div_table[] = {
++	{ .val = 0, .div = 1 },
++	{ .val = 1, .div = 2 },
++	{ .val = 3, .div = 4 },
++	{ .val = 5, .div = 6 },
++	{ .val = 7, .div = 8 },
++	{ .val = 9, .div = 10 },
++	{ .val = 11, .div = 12 },
++	{ .val = 13, .div = 14 },
++	{ .val = 15, .div = 16 },
++	{ .val = 17, .div = 18 },
++	{ .val = 19, .div = 20 },
++	{ .val = 21, .div = 22 },
++	{ .val = 23, .div = 24 },
++	{ .val = 25, .div = 26 },
++	{ .val = 27, .div = 28 },
++	{ .val = 29, .div = 30 },
++	{ .val = 31, .div = 32 },
 +	{ }
 +};
 +
@@ -913,6 +956,38 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	.set_rate = zx279133_cpu_pll_set_rate,
 +};
 +
++/*
++ * ZX279132 28nm CPU PLL (pll_2200m_clk @ 0x10e10080, zx-pll,factor = <0x2>):
++ * Read-only hardware formula (25 MHz * 2 * fbdiv / (refdiv * postdiv1 * postdiv2),
++ * yielding 2.2 GHz for cfg0 = 0x00102c11 -> clk1000m_cpu = 1.1 GHz). Never
++ * expose .set_rate on ZX279132; CPU frequency scaling switches the glitch-free
++ * 8-input TOPCRM a53_mclk MUX at fixed boot voltage.
++ */
++static unsigned long zx279132_cpu_pll_recalc_rate(struct clk_hw *hw,
++						  unsigned long parent_rate)
++{
++	struct zx279133_topcrm_clk *priv = zx279133_cpu_pll_to_topcrm(hw);
++	u32 cfg0, fbdiv, refdiv, postdiv1, postdiv2;
++	u64 denom;
++
++	(void)parent_rate;
++
++	cfg0 = readl(priv->cpu_pll_base + ZX279133_CPU_PLL_CONFIG0);
++	fbdiv = (cfg0 >> 8) & 0xfff;
++	refdiv = (cfg0 >> 20) & 0x3f;
++	postdiv1 = (cfg0 >> 4) & 0x7;
++	postdiv2 = cfg0 & 0x7;
++	denom = (u64)refdiv * postdiv1 * postdiv2;
++	if (!fbdiv || !denom)
++		return 2200000000UL;
++
++	return (unsigned long)div64_u64(25000000ULL * 2ULL * fbdiv, denom);
++}
++
++static const struct clk_ops zx279132_cpu_pll_ops = {
++	.recalc_rate = zx279132_cpu_pll_recalc_rate,
++};
++
 +static int zx279133_topcrm_clk_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
@@ -924,6 +999,7 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	struct clk_parent_data pon_nppt_wclk_parents[8] = {};
 +	struct clk_parent_data pcie_ref_parents[2] = {};
 +	struct clk_hw *pvt_div;
++	struct clk_hw *pcie_div;
 +	struct clk_hw *hw;
 +	void __iomem *base;
 +	void __iomem *cpu_pll_base;
@@ -953,7 +1029,8 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	priv->base = base;
 +	priv->cpu_pll_base = cpu_pll_base;
 +	priv->cpu_pll_init.name = "pll-cpu";
-+	priv->cpu_pll_init.ops = &zx279133_cpu_pll_ops;
++	priv->cpu_pll_init.ops = is_zx279132 ?
++				 &zx279132_cpu_pll_ops : &zx279133_cpu_pll_ops;
 +	priv->cpu_pll_init.flags = CLK_GET_RATE_NOCACHE;
 +	priv->cpu_pll_hw.init = &priv->cpu_pll_init;
 +	ret = devm_clk_hw_register(dev, &priv->cpu_pll_hw);
@@ -965,10 +1042,18 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		const struct zx279133_topcrm_factor_desc *desc =
 +			&topcrm_factors[index];
 +
++		if (!is_zx279132 &&
++		    index >= ZX279132_PARENT_CLK154M &&
++		    index <= ZX279132_PARENT_CLK1000M_LSP)
++			continue;
++
 +		if (index == ZX279133_PARENT_CLK1000M_CPU)
 +			hw = devm_clk_hw_register_fixed_factor(dev, desc->name,
-+					"pll-cpu", CLK_SET_RATE_PARENT,
++					"pll-cpu",
++					is_zx279132 ? 0 : CLK_SET_RATE_PARENT,
 +					desc->mult, desc->div);
++		else if (is_zx279132 && index == ZX279133_PARENT_CLK32K)
++			hw = zx279133_register_factor(dev, &zx279132_clk32k_desc);
 +		else
 +			hw = zx279133_register_factor(dev, desc);
 +		if (IS_ERR(hw))
@@ -979,10 +1064,17 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +		priv->parents[index] = hw;
 +	}
 +
-+	sys_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
-+	sys_aclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
-+	sys_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
-+	sys_aclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK250M];
++	if (is_zx279132) {
++		sys_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
++		sys_aclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK200M];
++		sys_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK250M];
++		sys_aclk_parents[3].hw = priv->parents[ZX279132_PARENT_CLK308M];
++	} else {
++		sys_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
++		sys_aclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
++		sys_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
++		sys_aclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK250M];
++	}
 +	hw = zx279133_register_mux(dev, "sys_aclk", sys_aclk_parents,
 +				   ARRAY_SIZE(sys_aclk_parents),
 +				   base + ZX279133_TOPCRM_SYS_MUX_CTRL,
@@ -1011,18 +1103,29 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	priv->parents[ZX279133_PARENT_SYS_PCLK] = hw;
 +	priv->data.hws[ZX279133_TOPCRM_CLK_SYS_PCLK] = hw;
 +
-+	cci_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
-+	cci_aclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
-+	cci_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
-+	cci_aclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK250M];
-+	cci_aclk_parents[4].hw = priv->parents[ZX279133_PARENT_CLK344M];
-+	cci_aclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK400M];
-+	cci_aclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK688M];
-+	cci_aclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK500M];
-+	hw = zx279133_register_mux(dev, "cci_aclk", cci_aclk_parents,
-+				   ARRAY_SIZE(cci_aclk_parents),
-+				   base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
-+				   4, 3, CLK_MUX_READ_ONLY, &priv->lock);
++	if (is_zx279132) {
++		cci_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
++		cci_aclk_parents[1].hw = priv->parents[ZX279132_PARENT_CLK308M];
++		cci_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK500M];
++		cci_aclk_parents[3].hw = priv->parents[ZX279132_PARENT_CLK615M];
++		hw = zx279133_register_mux(dev, "cci_aclk", cci_aclk_parents,
++					   4,
++					   base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++					   4, 2, CLK_MUX_READ_ONLY, &priv->lock);
++	} else {
++		cci_aclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
++		cci_aclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
++		cci_aclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
++		cci_aclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK250M];
++		cci_aclk_parents[4].hw = priv->parents[ZX279133_PARENT_CLK344M];
++		cci_aclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK400M];
++		cci_aclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK688M];
++		cci_aclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK500M];
++		hw = zx279133_register_mux(dev, "cci_aclk", cci_aclk_parents,
++					   ARRAY_SIZE(cci_aclk_parents),
++					   base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
++					   4, 3, CLK_MUX_READ_ONLY, &priv->lock);
++	}
 +	if (IS_ERR(hw))
 +		return dev_err_probe(dev, PTR_ERR(hw),
 +				     "failed to register cci_aclk mux\n");
@@ -1034,18 +1137,25 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	a53_mclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK250M];
 +	a53_mclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK400M];
 +	a53_mclk_parents[4].hw = priv->parents[ZX279133_PARENT_CLK500M];
-+	a53_mclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK688M];
-+	a53_mclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK416M];
++	if (is_zx279132) {
++		a53_mclk_parents[5].hw = priv->parents[ZX279132_PARENT_CLK615M];
++		a53_mclk_parents[6].hw = priv->parents[ZX279132_PARENT_CLK1000M_LSP];
++	} else {
++		a53_mclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK688M];
++		a53_mclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK416M];
++	}
 +	a53_mclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK1000M_CPU];
 +	hw = devm_clk_hw_register_mux_parent_data_table(dev, "a53_mclk",
 +						 a53_mclk_parents,
 +						 ARRAY_SIZE(a53_mclk_parents),
 +						 CLK_GET_RATE_NOCACHE |
-+						 (IS_ENABLED(CONFIG_ZTE_ZX279133_CPUFREQ_PROBE) ?
++						 ((!is_zx279132 &&
++						   IS_ENABLED(CONFIG_ZTE_ZX279133_CPUFREQ_PROBE)) ?
 +						  CLK_SET_RATE_PARENT : 0),
 +						 base + ZX279133_TOPCRM_CPU_CCI_MUX_CTRL,
 +						 0, 3,
-+						 IS_ENABLED(CONFIG_ZTE_ZX279133_CPUFREQ_PROBE) ?
++						 (is_zx279132 ||
++						  IS_ENABLED(CONFIG_ZTE_ZX279133_CPUFREQ_PROBE)) ?
 +						  0 : CLK_MUX_READ_ONLY,
 +						 NULL, &priv->lock);
 +	if (IS_ERR(hw))
@@ -1054,26 +1164,38 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	priv->parents[ZX279133_PARENT_A53_MCLK] = hw;
 +	priv->data.hws[ZX279133_TOPCRM_CLK_A53_MCLK] = hw;
 +
-+	hw = priv->parents[ZX279133_PARENT_CLK50M];
-+	pvt_div = devm_clk_hw_register_divider_parent_hw(dev, "clk1m22", hw, 0,
-+							 base + ZX279133_TOPCRM_MISC_DIV_CTRL,
-+							 0, 6, CLK_DIVIDER_READ_ONLY,
-+							 &priv->lock);
++	if (is_zx279132) {
++		pvt_div = devm_clk_hw_register_divider_table(dev, "clk5m",
++							     "clk50m", 0,
++							     base + ZX279133_TOPCRM_MISC_DIV_CTRL,
++							     0, 5,
++							     CLK_DIVIDER_READ_ONLY,
++							     zx279132_clk5m_even_div_table,
++							     &priv->lock);
++	} else {
++		hw = priv->parents[ZX279133_PARENT_CLK50M];
++		pvt_div = devm_clk_hw_register_divider_parent_hw(dev, "clk1m22",
++								 hw, 0,
++								 base + ZX279133_TOPCRM_MISC_DIV_CTRL,
++								 0, 6,
++								 CLK_DIVIDER_READ_ONLY,
++								 &priv->lock);
++	}
 +	if (IS_ERR(pvt_div))
 +		return dev_err_probe(dev, PTR_ERR(pvt_div),
-+				     "failed to register clk1m22 divider\n");
++				     "failed to register PVT working divider\n");
 +
-+	hw = devm_clk_hw_register_divider_parent_hw(dev, "pcie_40m",
-+						    priv->parents[ZX279133_PARENT_CLK400M],
-+						    0, base + ZX279133_TOPCRM_MISC_DIV_CTRL,
-+						    8, 5, 0, &priv->lock);
-+	if (IS_ERR(hw))
-+		return dev_err_probe(dev, PTR_ERR(hw),
++	pcie_div = devm_clk_hw_register_divider_parent_hw(dev, "pcie_40m",
++							  priv->parents[ZX279133_PARENT_CLK400M],
++							  0, base + ZX279133_TOPCRM_MISC_DIV_CTRL,
++							  8, 5, 0, &priv->lock);
++	if (IS_ERR(pcie_div))
++		return dev_err_probe(dev, PTR_ERR(pcie_div),
 +				     "failed to register PCIe 40 MHz divider\n");
-+	priv->data.hws[ZX279133_TOPCRM_CLK_PCIE_40M] = hw;
++	priv->data.hws[ZX279133_TOPCRM_CLK_PCIE_40M] = pcie_div;
 +
 +	pcie_ref_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
-+	pcie_ref_parents[1].hw = hw;
++	pcie_ref_parents[1].hw = pcie_div;
 +	hw = zx279133_register_mux(dev, "pcie_25m_mux", pcie_ref_parents,
 +				   ARRAY_SIZE(pcie_ref_parents),
 +				   base + ZX279133_TOPCRM_PCIE_REF_MUX_CTRL,
@@ -1084,8 +1206,13 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +	priv->data.hws[ZX279133_TOPCRM_CLK_PCIE_REF] = hw;
 +
 +	sec_wclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
-+	sec_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK50M];
-+	sec_wclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK100M];
++	if (is_zx279132) {
++		sec_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK125M];
++		sec_wclk_parents[2].hw = priv->parents[ZX279132_PARENT_CLK154M];
++	} else {
++		sec_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK50M];
++		sec_wclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK100M];
++	}
 +	sec_wclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK200M];
 +	hw = zx279133_register_mux(dev, "sec_wclk_mux", sec_wclk_parents,
 +				   ARRAY_SIZE(sec_wclk_parents),
@@ -1096,14 +1223,25 @@ Subject: [PATCH] clk: add ZX279133 clock and reset definitions
 +				     "failed to register sec_wclk mux\n");
 +	priv->parents[ZX279133_PARENT_SEC_WCLK_MUX] = hw;
 +
-+	pon_nppt_wclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
-+	pon_nppt_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
-+	pon_nppt_wclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
-+	pon_nppt_wclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK344M];
-+	pon_nppt_wclk_parents[4].hw = priv->parents[ZX279133_PARENT_CLK400M];
-+	pon_nppt_wclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK500M];
-+	pon_nppt_wclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK416M];
-+	pon_nppt_wclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK_PON_125M];
++	if (is_zx279132) {
++		pon_nppt_wclk_parents[0].hw = pvt_div;
++		pon_nppt_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK50M];
++		pon_nppt_wclk_parents[2].hw = pcie_div;
++		pon_nppt_wclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK125M];
++		pon_nppt_wclk_parents[4].hw = priv->parents[ZX279132_PARENT_CLK154M];
++		pon_nppt_wclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK250M];
++		pon_nppt_wclk_parents[6].hw = priv->parents[ZX279132_PARENT_CLK308M];
++		pon_nppt_wclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK500M];
++	} else {
++		pon_nppt_wclk_parents[0].hw = priv->parents[ZX279133_PARENT_CLK25M];
++		pon_nppt_wclk_parents[1].hw = priv->parents[ZX279133_PARENT_CLK100M];
++		pon_nppt_wclk_parents[2].hw = priv->parents[ZX279133_PARENT_CLK200M];
++		pon_nppt_wclk_parents[3].hw = priv->parents[ZX279133_PARENT_CLK344M];
++		pon_nppt_wclk_parents[4].hw = priv->parents[ZX279133_PARENT_CLK400M];
++		pon_nppt_wclk_parents[5].hw = priv->parents[ZX279133_PARENT_CLK500M];
++		pon_nppt_wclk_parents[6].hw = priv->parents[ZX279133_PARENT_CLK416M];
++		pon_nppt_wclk_parents[7].hw = priv->parents[ZX279133_PARENT_CLK_PON_125M];
++	}
 +	/*
 +	 * Writable: the boot loader leaves the network processor on 125 MHz,
 +	 * the factory kernel runs it from clk416m, and the device tree asks for

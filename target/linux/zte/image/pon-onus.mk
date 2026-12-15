@@ -7,7 +7,8 @@
 #
 # "Add 2 Files & Run" drop-in workflow for new ZX279133 / ZX279132 PON ONUs:
 #   1. Add target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-<slug>.dts
-#      (#include "zx279133-xgpon-onu.dtsi") declaring only board-specific 2.5G
+#      (#include "zx279133-xgpon-onu.dtsi") or zx279132-<slug>.dts
+#      (#include "zx279132-xgpon-onu.dtsi") declaring only board-specific 2.5G
 #      PHY, optical BOSA GPIOs/pads, LEDs, and flash partition map.
 #   2. Add a standalone profile under image/boards/community/<vendor>_<model>.mk
 #      (auto-included by image/Makefile with zero edits to Config.in or CI)
@@ -16,10 +17,13 @@
 #          pure-FIT slot (0x99999999 header, rootfs_size=0) + shared `linux,ubi`
 #          (`ubi0:rootfs` + `ubi0:rootfs_data` via sysupgrade-tar) boards like SG350H,
 #        - `$(Device/zte-xgpon-onu-zxboot)` for legacy single-slot `kernel1`
-#          (0x99999999 FIT+SquashFS + dedicated overlay UBI) boards, or
+#          (0x99999999 FIT+SquashFS + dedicated overlay UBI) boards,
 #        - `$(Device/zte-xgpon-onu-nand-ubi)` for standard OpenWrt raw `kernel`
-#          + shared `linux,ubi` (sysupgrade-tar) boards like F7005MV3 / G7615
-#          and the ZTE G7615AV5 (ZX279133 FTTR master, Combo PON).
+#          + shared `linux,ubi` (sysupgrade-tar) boards like F7005MV3
+#          and the ZTE G7615AV5 (ZX279133 FTTR master, Combo PON), or
+#        - `$(Device/zte-zx279132-onu-syzygy)` for canonical ZX279132 Syzygy
+#          `prod-single-104` dual-UBI (`kernel` + single-volume `rootfs` UBI +
+#          dedicated `rootfs_data` UBI) boards like G7615 V1.
 
 ZTE_ONU_COMMON_PACKAGES := \
 	kmod-gpio-button-hotplug \
@@ -73,6 +77,20 @@ define Device/zte-xgpon-onu-nand-ubi
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 
+# Canonical ZX279132 Syzygy (U-Boot 2025.01-m6.16) prod-single-104 template:
+# 12 MiB 64-bit FIT `kernel` + 104 MiB single-volume `UBI#` `rootfs` +
+# 125 MiB dedicated `rootfs_data` UBIFS overlay.
+define Device/zte-zx279132-onu-syzygy
+  $(Device/zte-xgpon-onu)
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  KERNEL_SIZE := 12288k
+  DEVICE_DTS_CONFIG := conf@132SG
+  KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
+  KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  IMAGE/sysupgrade.bin := ubinize-rootfs-tar | append-metadata
+endef
+
 define Device/star_sg350h
   $(Device/zte-xgpon-onu-zxboot-ubi)
   DEVICE_VENDOR := STAR
@@ -93,19 +111,22 @@ endef
 TARGET_DEVICES += zte_f7005mv3
 
 define Device/zte_g7615
-  $(Device/zte-xgpon-onu-nand-ubi)
+  $(Device/zte-zx279132-onu-syzygy)
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := ZXHN G7615
   DEVICE_DTS := zx279132-zte-g7615
-  DEVICE_DTS_CONFIG := conf@132SG
-  KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
-  KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
   DEVICE_PACKAGES += \
 	kmod-mt7915e \
 	kmod-mt7916-firmware \
 	wpad-openssl \
-	zte-wlan-caldata
-  IMAGES := sysupgrade.bin
+	zte-wlan-caldata \
+	zte-meshd \
+	luci-app-zte-mesh
+  # Keep zte,g7615-cmcc and zte,hx5-fm1pro OUT of SUPPORTED_DEVICES: third-party
+  # stock-partition builds (CI_UBIPART=kernel2 under OEM U-Boot 2016.01) use
+  # those board_names and would soft-brick if allowed to direct-sysupgrade a
+  # Syzygy dual-UBI image without installing Syzygy U-Boot first. Any G7615/HX5
+  # already running ZWRT reports board_name "zte,g7615".
   SUPPORTED_DEVICES += zte,g7615 zte,g7615-cu zte,g7615-ct
 endef
 TARGET_DEVICES += zte_g7615

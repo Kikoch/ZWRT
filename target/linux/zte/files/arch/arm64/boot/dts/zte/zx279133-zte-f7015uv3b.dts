@@ -44,19 +44,84 @@
  *                a 392B backup paramtag; PCIe RC and WOE remain disabled).
  *              * VoIP POTS SLIC (OEM slc/usrline*.ko, tdm.ko): no open-source driver
  *                in ZWRT; omitted cleanly.
- *              * Front-panel LEDs / buttons: OEM encrypted kernel holds the vid=80
- *                GPIO table; left undescribed to avoid colliding with pon_i2c
- *                (gpio0.9/0.10), 2.5G PHY reset (gpio0.8), or BOSA txp (gpio2.2)
- *                until probed on unlocked hardware.
+ *              * Front-panel LEDs / buttons: OEM encrypted kernel holds the
+ *                vid=80 GPIO table. LAN1..4 (gpio4.2..gpio4.5, active-low,
+ *                OEM bspdriver.ko:mux_config_lanled 0x42..0x45) and PON
+ *                (gpio3.14, active-low, homologous with non-Wi-Fi F7005MV3 /
+ *                F7005TV3 / F7015TV3) are wired via gpio-leds pending live
+ *                vid=80 visual confirmation; Power / LOS / USB / reset button
+ *                GPIOs remain omitted until probed on hardware.
+ *              * Critical GPIO / pinctrl exclusions (do NOT export/drive via
+ *                sysfs): gpio0.8 (520, 2.5G PHY reset), gpio0.9/0.10 (521/522,
+ *                pon_i2c SCL/SDA), gpio0.14 (526, p0-13 CPU PWM), gpio1.15
+ *                (543, p2-2 pon_ben), gpio2.2 (546, BOSA txp), gpio2.7/2.8
+ *                (551/552, p2-10/p2-11 &mdio0 MDC/MDIO — claimed by
+ *                &mdio0_pins; exporting unclaimed 551/552 remuxes them to GPIO
+ *                and severs MDIO0 to lan1 RTL8221B), gpio3.8..3.13 (568..573,
+ *                &spifc SPI-NAND).
  */
 /dts-v1/;
 
+#include <dt-bindings/leds/common.h>
 #include "zx279133-xgpon-onu.dtsi"
 
 / {
 	model = "ZTE ZXHN F7015UV3b";
 	compatible = "zte,f7015uv3b", "zte,zxhn-f7015uv3b", "zte,f7015uv3",
 		     "zte,zx279133";
+
+	/*
+	 * Front-panel Ethernet socket & PON status LEDs:
+	 *  - LAN1..4 (gpio4.2..gpio4.5, pads p4-6..p4-9, sysfs 578..581,
+	 *    active-low) follow OEM bspdriver.ko:mux_config_lanled (0x42..0x45)
+	 *    shared across the ZTE ZX279133 ONU family (F7005MV3 / F7005TV3 /
+	 *    F7015TV3 / F7615UV3b / G7615V2); bound automatically by
+	 *    /etc/board.d/01_leds and /etc/uci-defaults/99-zte-leds-sync.
+	 *  - PON (gpio3.14, pad p4-2, sysfs 574, active-low) follows the
+	 *    non-Wi-Fi ZTE ZX279133 ONU family (F7005MV3 / F7005TV3 / F7015TV3,
+	 *    where pcie0 is unpopulated so p4-2 is free); bound automatically
+	 *    by zte-pond via /sys/class/leds/*:pon.
+	 *  - Power / LOS / USB / reset button GPIOs remain unmapped pending
+	 *    live vid=80 verification.
+	 */
+	leds {
+		compatible = "gpio-leds";
+
+		led-pon {
+			function = "pon";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan1 {
+			function = "lan1";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan2 {
+			function = "lan2";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan3 {
+			function = "lan3";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 4 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan4 {
+			function = "lan4";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
 
 	reserved-memory {
 		/*
@@ -122,6 +187,14 @@
 };
 
 &mdio0 {
+	/*
+	 * Claim p2-10/p2-11 (gpio2.7/gpio2.8, sysfs 551/552) under strict
+	 * pinctrl so userspace GPIO export cannot remux MDIO0 MDC/MDIO away
+	 * from the external 2.5G PHY and drop lan1.
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+
 	/*
 	 * External 2.5GbE Clause-45 PHY at MDIO0 address 1 (rlt8226b.ko
 	 * .data+0x4 = 1), with bus-level active-low hardware reset on gpio0.8

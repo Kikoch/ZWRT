@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-prism
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 PKG_LICENSE:=MIT
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -45,8 +45,11 @@ define Package/luci-app-prism/install
 	$(INSTALL_DIR) $(1)/usr/libexec/prism
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/prism-mem $(1)/usr/libexec/prism/prism-mem
 	$(INSTALL_BIN) ./root/usr/libexec/prism/prism-ctl $(1)/usr/libexec/prism/prism-ctl
+	$(INSTALL_BIN) ./root/usr/libexec/prism/prism-run $(1)/usr/libexec/prism/prism-run
 	$(INSTALL_BIN) ./root/usr/libexec/prism/prism-json.uc $(1)/usr/libexec/prism/prism-json.uc
 	$(INSTALL_BIN) ./root/usr/libexec/prism/fw4-include.sh $(1)/usr/libexec/prism/fw4-include.sh
+	printf '%s\n' "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/libexec/prism/version
+	chmod 0644 $(1)/usr/libexec/prism/version
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./root/etc/config/prism $(1)/etc/config/prism

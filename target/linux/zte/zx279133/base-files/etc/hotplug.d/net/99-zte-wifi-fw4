@@ -25,26 +25,37 @@ zte_wifi_set_irq_mask() {
 
 zte_wifi_tune_irqs() {
 	local ncpu dev vendor device msi has_msi legacy_irq line irq mask
-	local has_mt_hif mt_pri_mask
+	local has_mt_hif mt_pri_mask mt_hif_mask ath_mask
 	[ -r /proc/interrupts ] || return 0
 	ncpu=$(grep -c '^processor[[:space:]]*:' /proc/cpuinfo 2>/dev/null || echo 1)
 	[ "$ncpu" -ge 2 ] 2>/dev/null || return 0
 
 	has_mt_hif=0
-	grep -q 'mt7915e-hif' /proc/interrupts 2>/dev/null && has_mt_hif=1
-	if [ "$has_mt_hif" = "1" ]; then
-		[ "$ncpu" -ge 4 ] && mt_pri_mask=4 || mt_pri_mask=1
+	grep -Eq 'mt7915e[-_]hif' /proc/interrupts 2>/dev/null && has_mt_hif=1
+	if [ "$ncpu" -ge 4 ]; then
+		# 4-core ZX279132: keep CPU0..1 for NPU/PON/USB3 and co-locate
+		# Band 0 (mt7915e + zx-woe0*) on CPU2 (0x4) and Band 1 5 GHz
+		# (mt7915e-hif + zx-woe1*) on CPU3 (0x8) for L1/NAPI/SPSC locality.
+		mt_pri_mask=4
+		mt_hif_mask=8
+		ath_mask=8
 	else
-		mt_pri_mask=2
+		mt_hif_mask=2
+		ath_mask=2
+		if [ "$has_mt_hif" = "1" ]; then
+			mt_pri_mask=1
+		else
+			mt_pri_mask=2
+		fi
 	fi
 
 	for dev in /sys/bus/pci/devices/*; do
 		[ -r "$dev/vendor" ] || continue
 		read -r vendor < "$dev/vendor" 2>/dev/null || continue
-		mask=2
 		case "$vendor" in
-		0x17cb) ;;
+		0x17cb) mask="$ath_mask" ;;
 		0x14c3)
+			mask="$mt_hif_mask"
 			device=""
 			if [ -r "$dev/device" ]; then
 				read -r device < "$dev/device" 2>/dev/null || device=""
@@ -81,18 +92,25 @@ zte_wifi_tune_irqs() {
 			[ "$ncpu" -ge 4 ] && mask=8 || mask=2
 			zte_wifi_set_irq_mask "$irq" "$mask"
 			;;
+		*zx-woe0*)
+			[ "$ncpu" -ge 4 ] && mask=4 || mask=2
+			zte_wifi_set_irq_mask "$irq" "$mask"
+			;;
 		*zx-woe-tx*)
 			[ "$ncpu" -ge 4 ] && mask=4 || mask=1
 			zte_wifi_set_irq_mask "$irq" "$mask"
 			;;
-		*mt7915e-hif*)
-			zte_wifi_set_irq_mask "$irq" 2
+		*mt7915e-hif*|*mt7915e_hif*)
+			zte_wifi_set_irq_mask "$irq" "$mt_hif_mask"
 			;;
 		*mt7915e*)
 			zte_wifi_set_irq_mask "$irq" "$mt_pri_mask"
 			;;
-		*zx-woe0*|*zx-woe-rx*|*ath12k*)
+		*zx-woe-rx*)
 			zte_wifi_set_irq_mask "$irq" 2
+			;;
+		*ath12k*)
+			zte_wifi_set_irq_mask "$irq" "$ath_mask"
 			;;
 		esac
 	done < /proc/interrupts

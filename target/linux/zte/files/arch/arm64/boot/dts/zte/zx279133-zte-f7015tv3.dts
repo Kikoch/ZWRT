@@ -91,6 +91,9 @@
 };
 
 &mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+
 	/* Inherited from F7005MV3; F7015 reset wiring is not independently proven. */
 	reset-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <50000>;

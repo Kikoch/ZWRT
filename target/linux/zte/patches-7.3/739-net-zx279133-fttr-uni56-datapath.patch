@@ -705,7 +705,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -370,7 +370,9 @@
+@@ -407,7 +407,9 @@
  
  	if (eth->multi_port_mode)
  		return port == 0 || (port >= 1 && port <= 6) ||
@@ -716,7 +716,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	if (lan_source)
  		return port == ZX279133_LAN_TX_PORT ||
-@@ -689,13 +691,28 @@
+@@ -726,13 +728,28 @@
  }
  
  static struct net_device *
@@ -746,7 +746,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  
  	memcpy(fl6.saddr.s6_addr, saddr_raw, 16);
  	memcpy(fl6.daddr.s6_addr, daddr_raw, 16);
-@@ -705,6 +722,12 @@
+@@ -742,6 +759,12 @@
  			out_dev = zx279133_idm_tun_match_dev(ctx, dst->dev);
  		dst_release(dst);
  	}
@@ -759,7 +759,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	return out_dev;
  #else
  	return NULL;
-@@ -798,17 +821,26 @@
+@@ -835,17 +858,26 @@
  		u8 source_port = (word1 >> 16) & 0x3f;
  		u16 eth_proto;
  
@@ -791,7 +791,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		else if (source_port == 4)
  			rx_ndev = eth->phys_ports[0].ndev;
  		else if (source_port == 3)
-@@ -1047,7 +1079,9 @@
+@@ -1084,7 +1116,9 @@
  		    ctx->fakeip6_net_hi_be) {
  			target_dev = ctx->devs[ctx->fakeip_idx];
  		} else if (ctx->route_fib) {
@@ -802,7 +802,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  								l3_tail + 22);
  			if (target_dev)
  				route_hit = true;
-@@ -1738,6 +1772,7 @@
+@@ -1775,6 +1809,7 @@
  			} else if (eth->multi_port_mode) {
  				bool zx201_rx = eth->zx201_tagging &&
  					(source_port == eth->primary_hw_port ||
@@ -810,7 +810,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					 source_port == ZX279133_ZX201_UNI_PORT ||
  					 source_port == ZX279133_ZX201_RJ45_RX_PORT);
  
-@@ -1762,11 +1797,56 @@
+@@ -1799,11 +1834,56 @@
  					rcu_read_unlock();
  					goto release_desc;
  				}
@@ -870,7 +870,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				     (eth->zx201_tagging &&
  				      source_port == eth->primary_hw_port &&
  				      skb->len >= VLAN_ETH_HLEN &&
-@@ -1863,10 +1943,11 @@
+@@ -1900,10 +1980,11 @@
  				skb->ip_summed = CHECKSUM_UNNECESSARY;
  				u64_stats_inc(&stats->rx_hw_csum_packets);
  			}
@@ -884,7 +884,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				u32 meta3 = le32_to_cpu(READ_ONCE(desc->metadata[3]));
  				bool l4_valid = zx279133_idm_rx_l4_valid(skb);
  				bool esp_valid = !l4_valid &&
-@@ -2687,6 +2768,16 @@
+@@ -2724,6 +2805,16 @@
  		    netif_running(miniolt) &&
  		    __netif_subqueue_stopped(miniolt, queue))
  			netif_wake_subqueue(miniolt, queue);
@@ -901,7 +901,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		rcu_read_unlock();
  		for (p = 0; p < ARRAY_SIZE(eth->phys_ports); p++) {
  			struct net_device *pdev = READ_ONCE(eth->phys_ports[p].ndev);
-@@ -2935,6 +3026,8 @@
+@@ -2972,6 +3063,8 @@
  		{
  			struct net_device *c_lan =
  				rcu_access_pointer(eth->companion_lan_ndev);
@@ -910,7 +910,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			struct net_device *miniolt =
  				rcu_access_pointer(eth->miniolt_ndev);
  			struct net_device *pon = READ_ONCE(eth->pon_ndev);
-@@ -2942,6 +3035,8 @@
+@@ -2979,6 +3072,8 @@
  
  			if (c_lan && i < c_lan->num_tx_queues)
  				netdev_tx_reset_queue(netdev_get_tx_queue(c_lan, i));
@@ -1115,7 +1115,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		    !(wan_mask & BIT(hw_port))) {
  			u16 lv = vlan_dev_vlan_id(sl);
  			u8 lpcp = (vlan_dev_get_egress_qos_mask(sl, 0) &
-@@ -2251,7 +2269,7 @@
+@@ -2250,7 +2268,7 @@
  							&base_dev) &&
  			    sl == base_dev &&
  			    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1124,7 +1124,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			    !(wan_mask & BIT(hw_port))) {
  				if (cand.lan_port_mask & BIT(hw_port)) {
  					rej = ZX279133_L2BR_REJ_LAN_VLAN_INVALID;
-@@ -2311,7 +2329,7 @@
+@@ -2310,7 +2328,7 @@
  							&base_dev) &&
  			    real_dev == base_dev &&
  			    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1133,7 +1133,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			    !(wan_mask & BIT(hw_port))) {
  				u16 lv = vlan_dev_vlan_id(sl);
  				u8 lpcp = (vlan_dev_get_egress_qos_mask(sl, 0) &
-@@ -2414,7 +2432,7 @@
+@@ -2413,7 +2431,7 @@
  							&base_dev) &&
  			    sl == base_dev &&
  			    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1142,7 +1142,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			    !(wan_mask & BIT(hw_port))) {
  				if (cand.lan_port_mask & BIT(hw_port))
  					return;
-@@ -2441,7 +2459,7 @@
+@@ -2440,7 +2458,7 @@
  						&base_dev) &&
  		    real_dev == base_dev &&
  		    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1151,7 +1151,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		    !(wan_mask & BIT(hw_port))) {
  			u16 lv = vlan_dev_vlan_id(sl);
  			u8 lpcp = (vlan_dev_get_egress_qos_mask(sl, 0) &
-@@ -2510,7 +2528,7 @@
+@@ -2509,7 +2527,7 @@
  						&base_dev) &&
  		    chk_dev == base_dev &&
  		    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1160,7 +1160,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		    !(wan_mask & BIT(hw_port)))
  			is_lan = true;
  		else if (!is_vlan_dev(sl) &&
-@@ -2577,7 +2595,7 @@
+@@ -2576,7 +2594,7 @@
  							&base_dev) &&
  			    sl == base_dev &&
  			    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1169,7 +1169,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			    !(wan_mask & BIT(hw_port))) {
  				if (cand.lan_port_mask & BIT(hw_port)) {
  					invalid = true;
-@@ -2637,7 +2655,7 @@
+@@ -2636,7 +2654,7 @@
  							&base_dev) &&
  			    real_dev == base_dev &&
  			    !zx279133_is_pon_hw_port(eth, hw_port) &&
@@ -1178,7 +1178,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			    !(wan_mask & BIT(hw_port))) {
  				u16 lv = vlan_dev_vlan_id(sl);
  				u8 lpcp = (vlan_dev_get_egress_qos_mask(sl, 0) &
-@@ -3019,10 +3037,12 @@
+@@ -3018,10 +3036,12 @@
  		   hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		   !snap.lan_subif_idx[hw_port] &&
  		   (snap.lan_port_mask & BIT(hw_port))) {
@@ -1195,7 +1195,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		*br_bit = (u8)BIT(match_k);
  		ok = true;
  	} else if (is_vlan_dev(dev)) {
-@@ -3036,10 +3056,12 @@
+@@ -3035,10 +3055,12 @@
  		    hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		    (snap.lan_tag_mask & BIT(hw_port)) &&
  		    snap.lan_subif_idx[hw_port] == port_ifindex) {
@@ -1212,7 +1212,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			*br_bit = (u8)BIT(match_k);
  			ok = true;
  		}
-@@ -3224,7 +3246,8 @@
+@@ -3223,7 +3245,8 @@
  		dev_is_pon = true;
  	} else if (!zx279133_multi_dev_hw_port(eth, dev, &dev_hw_port,
  					       &dev_base) &&
@@ -1222,7 +1222,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		dev_is_lan = true;
  	} else if (READ_ONCE(eth->wifi_woe_hw_active) && !is_vlan_dev(dev) &&
  		   !zx279133_wifi_dev_vport(eth, dev, &dev_wifi_vp,
-@@ -4737,6 +4760,8 @@
+@@ -4736,6 +4759,8 @@
  		fdb_cnt += zx279133_hosts_flush_roam_mac(
  			np->hosts, req->sta_mac, req->vid, all_bh);
  	fdb_cnt += zx279133_wifi_roam_flush_mac(eth, req->sta_mac, all_bh);

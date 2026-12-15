@@ -155,6 +155,8 @@
 };
 
 &mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
 	reset-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
 	reset-delay-us = <50000>;
 	reset-post-delay-us = <300000>;

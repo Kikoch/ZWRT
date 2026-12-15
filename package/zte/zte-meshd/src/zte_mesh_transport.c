@@ -1268,6 +1268,7 @@ enum {
 	CFG_MLO_EN,
 	CFG_WPS_GATE_1905,
 	CFG_ENROLLED_MACS,
+	CFG_TP_ENROLLED_MACS,
 	CFG_BEACON_INT,
 	CFG_ROAM_2G,
 	CFG_ROAM_5G,
@@ -1275,6 +1276,7 @@ enum {
 	CFG_IEEE80211V,
 	CFG_SMART_CONNECT,
 	CFG_TP_TOKEN_SSID,
+	CFG_TP_TOKEN_SSIDS,
 	CFG_BAND_STEER,
 	CFG_ROAM_FORCE,
 	CFG_WIFI5_COMPAT,
@@ -1305,16 +1307,18 @@ static const struct blobmsg_policy cfg_pol[__CFG_MAX] = {
 	[CFG_IS_WIRED_AC]    = { .name = "is_wired_ac",           .type = BLOBMSG_TYPE_BOOL },
 	[CFG_MESH_V2]        = { .name = "mesh_v2",               .type = BLOBMSG_TYPE_BOOL },
 	[CFG_MLO_EN]         = { .name = "mlo_enable",            .type = BLOBMSG_TYPE_BOOL },
-	[CFG_WPS_GATE_1905]  = { .name = "wps_gate_1905",         .type = BLOBMSG_TYPE_BOOL },
-	[CFG_ENROLLED_MACS]  = { .name = "enrolled_macs",         .type = BLOBMSG_TYPE_ARRAY },
-	[CFG_BEACON_INT]     = { .name = "beacon_int",            .type = BLOBMSG_TYPE_INT32 },
-	[CFG_ROAM_2G]        = { .name = "roam_rssi_2g",          .type = BLOBMSG_TYPE_INT32 },
-	[CFG_ROAM_5G]        = { .name = "roam_rssi_5g",          .type = BLOBMSG_TYPE_INT32 },
-	[CFG_IEEE80211K]     = { .name = "ieee80211k",            .type = BLOBMSG_TYPE_BOOL },
-	[CFG_IEEE80211V]     = { .name = "ieee80211v",            .type = BLOBMSG_TYPE_BOOL },
-	[CFG_SMART_CONNECT]  = { .name = "smart_connect",         .type = BLOBMSG_TYPE_BOOL },
-	[CFG_TP_TOKEN_SSID]  = { .name = "tp_token_ssid",         .type = BLOBMSG_TYPE_STRING },
-	[CFG_BAND_STEER]     = { .name = "band_steer",            .type = BLOBMSG_TYPE_BOOL },
+	[CFG_WPS_GATE_1905]    = { .name = "wps_gate_1905",         .type = BLOBMSG_TYPE_BOOL },
+	[CFG_ENROLLED_MACS]    = { .name = "enrolled_macs",         .type = BLOBMSG_TYPE_ARRAY },
+	[CFG_TP_ENROLLED_MACS] = { .name = "tp_enrolled_macs",      .type = BLOBMSG_TYPE_ARRAY },
+	[CFG_BEACON_INT]       = { .name = "beacon_int",            .type = BLOBMSG_TYPE_INT32 },
+	[CFG_ROAM_2G]          = { .name = "roam_rssi_2g",          .type = BLOBMSG_TYPE_INT32 },
+	[CFG_ROAM_5G]          = { .name = "roam_rssi_5g",          .type = BLOBMSG_TYPE_INT32 },
+	[CFG_IEEE80211K]       = { .name = "ieee80211k",            .type = BLOBMSG_TYPE_BOOL },
+	[CFG_IEEE80211V]       = { .name = "ieee80211v",            .type = BLOBMSG_TYPE_BOOL },
+	[CFG_SMART_CONNECT]    = { .name = "smart_connect",         .type = BLOBMSG_TYPE_BOOL },
+	[CFG_TP_TOKEN_SSID]    = { .name = "tp_token_ssid",         .type = BLOBMSG_TYPE_STRING },
+	[CFG_TP_TOKEN_SSIDS]   = { .name = "tp_token_ssids",        .type = BLOBMSG_TYPE_ARRAY },
+	[CFG_BAND_STEER]       = { .name = "band_steer",            .type = BLOBMSG_TYPE_BOOL },
 	[CFG_ROAM_FORCE]     = { .name = "roam_force",            .type = BLOBMSG_TYPE_BOOL },
 	[CFG_WIFI5_COMPAT]   = { .name = "wifi5_compat",          .type = BLOBMSG_TYPE_BOOL },
 	[CFG_LOCAL_LED_ON]   = { .name = "local_led_on",          .type = BLOBMSG_TYPE_BOOL },
@@ -1351,8 +1355,11 @@ static int net_configure(struct ubus_context *ctx, struct ubus_object *obj,
 	}
 	if (tb[CFG_AL_MAC]) {
 		uint8_t m[6];
-		if (parse_unicast_mac(blobmsg_get_string(tb[CFG_AL_MAC]), m))
+		if (parse_unicast_mac(blobmsg_get_string(tb[CFG_AL_MAC]), m) &&
+		    memcmp(g_i1905.al_mac, m, 6) != 0) {
 			memcpy(g_i1905.al_mac, m, 6);
+			g_i1905.tp_pmk_valid = false;
+		}
 	}
 	if (tb[CFG_HOSTNAME])
 		snprintf(g_i1905.hostname, sizeof(g_i1905.hostname), "%.*s",
@@ -1409,6 +1416,21 @@ static int net_configure(struct ubus_context *ctx, struct ubus_object *obj,
 		}
 		i1905_set_enrolled_macs(&g_i1905, macs, cnt);
 	}
+	if (tb[CFG_TP_ENROLLED_MACS]) {
+		struct blob_attr *cur;
+		size_t rem;
+		uint8_t tmacs[I1905_MAX_PEERS][6];
+		uint8_t tcnt = 0;
+
+		blobmsg_for_each_attr(cur, tb[CFG_TP_ENROLLED_MACS], rem) {
+			if (tcnt >= I1905_MAX_PEERS)
+				break;
+			if (blobmsg_type(cur) == BLOBMSG_TYPE_STRING &&
+			    parse_unicast_mac(blobmsg_get_string(cur), tmacs[tcnt]))
+				tcnt++;
+		}
+		i1905_set_tp_enrolled_macs(&g_i1905, tmacs, tcnt);
+	}
 	if (tb[CFG_BEACON_INT]) {
 		int bi = (int)blobmsg_get_u32(tb[CFG_BEACON_INT]);
 		if (bi >= 40 && bi <= 1000)
@@ -1434,9 +1456,37 @@ static int net_configure(struct ubus_context *ctx, struct ubus_object *obj,
 	}
 	if (tb[CFG_TP_TOKEN_SSID]) {
 		const char *ts = blobmsg_get_string(tb[CFG_TP_TOKEN_SSID]);
-		if (ts)
+		if (ts && strncmp(g_i1905.tp_token_ssid, ts, sizeof(g_i1905.tp_token_ssid) - 1U) != 0) {
 			snprintf(g_i1905.tp_token_ssid, sizeof(g_i1905.tp_token_ssid),
 				 "%.*s", (int)(sizeof(g_i1905.tp_token_ssid) - 1U), ts);
+			g_i1905.tp_pmk_valid = false;
+			for (unsigned int i = 0; i < I1905_MAX_PEERS; i++) {
+				g_i1905.peers[i].tp_pmk_locked = false;
+				g_i1905.peers[i].tp_pmk_idx = 0;
+				g_i1905.peers[i].tp_54_sent_mono = 0;
+			}
+		}
+	}
+	if (tb[CFG_TP_TOKEN_SSIDS]) {
+		struct blob_attr *cur;
+		size_t rem;
+		char cands[6][33];
+		uint8_t ccnt = 0;
+
+		memset(cands, 0, sizeof(cands));
+		blobmsg_for_each_attr(cur, tb[CFG_TP_TOKEN_SSIDS], rem) {
+			if (ccnt >= 6U)
+				break;
+			if (blobmsg_type(cur) == BLOBMSG_TYPE_STRING) {
+				const char *s = blobmsg_get_string(cur);
+				if (s && s[0] != '\0') {
+					snprintf(cands[ccnt], sizeof(cands[ccnt]),
+						 "%.*s", (int)(sizeof(cands[ccnt]) - 1U), s);
+					ccnt++;
+				}
+			}
+		}
+		i1905_set_tp_token_cands(&g_i1905, cands, ccnt);
 	}
 	if (tb[CFG_BAND_STEER])
 		g_i1905.band_steer = blobmsg_get_bool(tb[CFG_BAND_STEER]);

@@ -10,6 +10,106 @@ return view.extend({
 	refreshSeq: 0,
 	pairRemainLocal: 0,
 	clientFilter: 'all',
+	topoScrollTop: 0,
+	topoScrollLeft: 0,
+	topoCustomHeight: '',
+	topoExpanded: false,
+	topoLastResizeAt: 0,
+	topoResizeObserver: null,
+
+	estimateTopoOverflow: function(svg, availW) {
+		var natW = Number(svg && svg.getAttribute('data-natural-w')) || 720;
+		var natH = Number(svg && svg.getAttribute('data-natural-h')) || 180;
+		var innerW = (availW && availW > 24) ? (availW - 24) : natW;
+		var effW = Math.min(natW, Math.max(1, innerW));
+		var estH = Math.ceil(natH * (effW / natW)) + 26;
+		var vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 900;
+		var capPx = Math.max(200, Math.floor(vh * 0.7));
+		return estH > capPx;
+	},
+
+	syncTopoWrapUi: function(wrap, svg, toggleBtn, availW) {
+		if (!wrap)
+			return;
+		var w = (availW && availW > 0) ? availW : (wrap.clientWidth || 0);
+		var overflows = this.estimateTopoOverflow(svg, w);
+		if (this.topoCustomHeight) {
+			wrap.classList.remove('zmesh-topo-capped');
+			wrap.style.height = this.topoCustomHeight;
+			this.topoCustomHeight = wrap.style.height;
+		} else if (this.topoExpanded || !overflows) {
+			wrap.classList.remove('zmesh-topo-capped');
+			wrap.style.height = '';
+		} else {
+			wrap.style.height = '';
+			wrap.classList.add('zmesh-topo-capped');
+		}
+		if (toggleBtn) {
+			if (this.topoCustomHeight) {
+				toggleBtn.textContent = '默认高度';
+				toggleBtn.style.display = '';
+			} else if (overflows) {
+				toggleBtn.textContent = this.topoExpanded ? '收起高度' : '展开全图';
+				toggleBtn.style.display = '';
+			} else {
+				toggleBtn.style.display = 'none';
+			}
+		}
+	},
+
+	attachTopoWrap: function(container) {
+		var self = this;
+		var wrap = container ? container.querySelector('.zmesh-topo-wrap') : null;
+		if (!wrap)
+			return;
+		var svg = wrap.querySelector('.zmesh-topo-svg');
+		var toggleBtn = container.querySelector('.zmesh-btn-topo-toggle');
+		if (wrap.clientWidth > 0) {
+			this.syncTopoWrapUi(wrap, svg, toggleBtn, wrap.clientWidth);
+		} else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+			window.requestAnimationFrame(function() {
+				if (wrap.isConnected)
+					self.syncTopoWrapUi(wrap, svg, toggleBtn, wrap.clientWidth);
+			});
+		}
+		if (this.topoScrollTop > 0)
+			wrap.scrollTop = this.topoScrollTop;
+		if (this.topoScrollLeft > 0)
+			wrap.scrollLeft = this.topoScrollLeft;
+		if (typeof ResizeObserver === 'function') {
+			this.topoResizeObserver = new ResizeObserver(function() {
+				if (!wrap.isConnected)
+					return;
+				if (wrap.style.height && wrap.style.height !== self.topoCustomHeight) {
+					self.topoCustomHeight = wrap.style.height;
+					self.topoExpanded = false;
+					self.topoLastResizeAt = Date.now();
+					wrap.classList.remove('zmesh-topo-capped');
+					if (toggleBtn) {
+						toggleBtn.textContent = '默认高度';
+						toggleBtn.style.display = '';
+					}
+				}
+			});
+			this.topoResizeObserver.observe(wrap);
+		}
+	},
+
+	mountContent: function(container, d) {
+		var prevWrap = container ? container.querySelector('.zmesh-topo-wrap') : null;
+		if (prevWrap) {
+			this.topoScrollTop = prevWrap.scrollTop || 0;
+			this.topoScrollLeft = prevWrap.scrollLeft || 0;
+			if (prevWrap.style.height)
+				this.topoCustomHeight = prevWrap.style.height;
+		}
+		if (this.topoResizeObserver) {
+			this.topoResizeObserver.disconnect();
+			this.topoResizeObserver = null;
+		}
+		dom.content(container, this.renderContent(d, container));
+		this.attachTopoWrap(container);
+	},
 
 	load: function() {
 		api.ensureCss();
@@ -468,7 +568,7 @@ return view.extend({
 				'class': 'zmesh-filter-tab' + (curFilter === t.id ? ' is-active' : ''),
 				'click': function() {
 					self.clientFilter = t.id;
-					dom.content(container, self.renderContent(d, container));
+					self.mountContent(container, d);
 				}
 			}, t.label);
 		}));
@@ -719,22 +819,40 @@ return view.extend({
 				])
 			]),
 
-			E('div', { 'class': 'zmesh-card' }, [
-				E('div', { 'class': 'zmesh-head' }, [
-					E('div', {}, [
-						E('h3', { 'class': 'zmesh-title' }, '网络拓扑'),
-						E('div', { 'class': 'zmesh-sub' }, '展示各节点连接方式与链路速率，点击任意节点可查看网口状态、指示灯与已连接终端')
+			(function() {
+				var topoSvg = api.renderMeshTopologySvg(nodes, function(n) { self.showNodeDetailModal(n, container, nodes); });
+				var topoWrap = E('div', { 'class': 'zmesh-topo-wrap' }, [ topoSvg ]);
+				var topoToggleBtn = E('button', {
+					'type': 'button',
+					'class': 'zmesh-btn zmesh-btn-sm zmesh-btn-topo-toggle',
+					'style': 'display:none;',
+					'click': function() {
+						if (self.topoCustomHeight) {
+							self.topoCustomHeight = '';
+							self.topoExpanded = false;
+						} else {
+							self.topoExpanded = !self.topoExpanded;
+						}
+						self.syncTopoWrapUi(topoWrap, topoSvg, topoToggleBtn, topoWrap.clientWidth || (container ? container.clientWidth : 0));
+					}
+				}, '展开全图');
+				self.syncTopoWrapUi(topoWrap, topoSvg, topoToggleBtn, container ? container.clientWidth : 0);
+				return E('div', { 'class': 'zmesh-card' }, [
+					E('div', { 'class': 'zmesh-head' }, [
+						E('div', {}, [
+							E('h3', { 'class': 'zmesh-title' }, '网络拓扑'),
+							E('div', { 'class': 'zmesh-sub' }, '展示各节点连接方式与链路速率，点击任意节点可查看网口状态、指示灯与已连接终端')
+						]),
+						E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [
+							d.l2_ready ? api.pill('accent', 'IEEE 1905.1 已就绪') : '',
+							d.lldp_ready ? api.pill('cyan', 'LLDP 邻居发现') : '',
+							d.woe_offload ? api.pill('ok', '硬件加速已启用') : api.pill('warn', '软件转发'),
+							topoToggleBtn
+						])
 					]),
-					E('div', { 'style': 'display:flex;gap:6px;flex-wrap:wrap;' }, [
-						d.l2_ready ? api.pill('accent', 'IEEE 1905.1 已就绪') : '',
-						d.lldp_ready ? api.pill('cyan', 'LLDP 邻居发现') : '',
-						d.woe_offload ? api.pill('ok', '硬件加速已启用') : api.pill('warn', '软件转发')
-					])
-				]),
-				E('div', { 'class': 'zmesh-topo-wrap' }, [
-					api.renderMeshTopologySvg(nodes, function(n) { self.showNodeDetailModal(n, container, nodes); })
-				])
-			]),
+					topoWrap
+				]);
+			})(),
 
 			self.renderGlobalClientsCard(d, container),
 
@@ -806,20 +924,20 @@ return view.extend({
 	},
 
 	refresh: function(container) {
-		if (this.busy)
+		if (this.busy || (Date.now() - this.topoLastResizeAt) < 1200)
 			return Promise.resolve();
 		var self = this;
 		var seq = ++this.refreshSeq;
 		return api.getDashboard().then(function(d) {
-			if (seq === self.refreshSeq && !self.busy)
-				dom.content(container, self.renderContent(d, container));
+			if (seq === self.refreshSeq && !self.busy && (Date.now() - self.topoLastResizeAt) >= 1200)
+				self.mountContent(container, d);
 		});
 	},
 
 	render: function(data) {
 		var container = E('div');
 		var self = this;
-		dom.content(container, this.renderContent(data, container));
+		this.mountContent(container, data);
 		poll.add(function() { return self.refresh(container); }, 5);
 
 		if (typeof window !== 'undefined') {
@@ -831,6 +949,10 @@ return view.extend({
 				if (!document.body || !document.body.contains(container)) {
 					window.clearInterval(window.__zmeshWpsTick);
 					window.__zmeshWpsTick = null;
+					if (self.topoResizeObserver) {
+						self.topoResizeObserver.disconnect();
+						self.topoResizeObserver = null;
+					}
 					return;
 				}
 				if (self.pairRemainLocal > 0) {

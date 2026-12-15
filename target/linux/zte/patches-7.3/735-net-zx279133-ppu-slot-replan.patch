@@ -5565,7 +5565,7 @@ static_assert boundary locking:
 +					       14U, 0U, 6U, 6U, true);
  	}
  	memset(d13u_prog, 0, sizeof(u64) * ZX279133_PPU_L2BR_D13U_WORDS);
- 	if (pon_ok && !eth->is_zx279132) {
+ 	if (pon_ok) {
 @@ -7445,9 +7386,10 @@
  
  			if (!s->active || !s->has_pon || !s->pon_untagged)

@@ -162,6 +162,9 @@
 };
 
 &mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+
 	/*
 	 * 2.5GbE PHY at MDIO0 address 1 with bus-level active-low hardware
 	 * reset on gpio0.8 (p0-7). Realtek RTL8221B/RTL8226B probes natively

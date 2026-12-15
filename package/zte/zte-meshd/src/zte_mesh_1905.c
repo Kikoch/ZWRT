@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "zte_mesh_1905.h"
 
@@ -394,6 +395,71 @@ bool i1905_is_mac_enrolled(const struct i1905_ctx *ctx, const uint8_t mac[6])
 			return true;
 	}
 	return false;
+}
+
+static bool i1905_is_tp_enrolled(const struct i1905_ctx *ctx, const uint8_t mac[6])
+{
+	if (!ctx || !mac)
+		return false;
+	for (uint8_t i = 0; i < ctx->tp_enrolled_count && i < I1905_MAX_PEERS; i++) {
+		if (memcmp(ctx->tp_enrolled_macs[i], mac, 6) == 0)
+			return true;
+	}
+	return false;
+}
+
+void i1905_set_tp_enrolled_macs(struct i1905_ctx *ctx,
+				const uint8_t (*macs)[6], uint8_t count)
+{
+	if (!ctx)
+		return;
+	if (count > I1905_MAX_PEERS)
+		count = I1905_MAX_PEERS;
+	ctx->tp_enrolled_count = count;
+	if (count > 0 && macs)
+		memcpy(ctx->tp_enrolled_macs, macs, (size_t)count * 6U);
+
+	for (unsigned int i = 0; i < I1905_MAX_PEERS; i++) {
+		if (ctx->peers[i].used && i1905_is_tp_enrolled(ctx, ctx->peers[i].al_mac)) {
+			ctx->peers[i].is_enrolled = true;
+			ctx->peers[i].is_tplink_ez = true;
+			if (ctx->peers[i].vendor[0] == '\0' ||
+			    strcmp(ctx->peers[i].vendor, "Generic-1905") == 0)
+				snprintf(ctx->peers[i].vendor, sizeof(ctx->peers[i].vendor), "TP-Link");
+		}
+	}
+}
+
+void i1905_set_tp_token_cands(struct i1905_ctx *ctx,
+			      const char (*cands)[33], uint8_t count)
+{
+	if (!ctx)
+		return;
+	if (count > 6U)
+		count = 6U;
+	bool changed = (ctx->tp_token_cand_cnt != count);
+	if (!changed && count > 0U && cands) {
+		for (uint8_t i = 0; i < count; i++) {
+			if (strncmp(ctx->tp_token_cands[i], cands[i], 33U) != 0) {
+				changed = true;
+				break;
+			}
+		}
+	}
+	ctx->tp_token_cand_cnt = count;
+	memset(ctx->tp_token_cands, 0, sizeof(ctx->tp_token_cands));
+	if (count > 0U && cands) {
+		for (uint8_t i = 0; i < count; i++)
+			snprintf(ctx->tp_token_cands[i], sizeof(ctx->tp_token_cands[i]),
+				 "%.*s", 32, cands[i]);
+	}
+	if (changed) {
+		ctx->tp_pmk_valid = false;
+		for (unsigned int i = 0; i < I1905_MAX_PEERS; i++) {
+			if (ctx->peers[i].used && !ctx->peers[i].tp_pw_ready)
+				ctx->peers[i].tp_pmk_locked = false;
+		}
+	}
 }
 
 static void enroll_mac_runtime(struct i1905_ctx *ctx, struct i1905_peer *peer,
@@ -3192,7 +3258,7 @@ int i1905_broadcast_renew(struct i1905_ctx *ctx)
 		    p->tp_ageout_until_mono > ctx->last_disc_mono)
 			continue;
 		p->tp_wlan_sync_tries = 0;
-		p->tp_wlan_sync_mono = 0;
+		p->tp_wlan_sync_mono = ctx->last_tick_mono;
 		(void)tp_send_wireless_config_peer(ctx, p, false, false);
 	}
 	return rc;
@@ -4009,9 +4075,64 @@ static void tp_ensure_keys(struct i1905_ctx *ctx)
 		memset(ctx->tp_mcast_key, 0xA5U, 16U);
 	ctx->tp_ucast_key[0] |= 0x01U; /* guarantee non-zero */
 	ctx->tp_mcast_key[0] |= 0x02U;
-	ctx->tp_ucast_pn = 0;
-	ctx->tp_mcast_pn = 0;
+	/*
+	 * TP-Link dms Refresh PN (0x6bc684) rejects any PN <= RE's stored_pn via
+	 * signed 64-bit LE cmp_pn_bytes. Seed from wall-clock (sec << 20, < 2^52)
+	 * so CAP restarts and keep-settings sysupgrades are strictly monotonic.
+	 */
+	struct timespec ts;
+	uint64_t base_pn = (1ULL << 52);
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && ts.tv_sec > 1700000000LL)
+		base_pn = ((uint64_t)ts.tv_sec) << 20;
+	ctx->tp_ucast_pn = base_pn;
+	ctx->tp_mcast_pn = base_pn;
 	ctx->tp_keys_ready = true;
+}
+
+static const char *tp_pick_token_seed(const struct i1905_ctx *ctx, uint8_t idx)
+{
+	const char *pool[8];
+	uint8_t n = 0;
+
+	if (!ctx)
+		return "ZWRT";
+	for (uint8_t i = 0; i < ctx->tp_token_cand_cnt && i < 6U && n < 8U; i++) {
+		if (ctx->tp_token_cands[i][0] != '\0')
+			pool[n++] = ctx->tp_token_cands[i];
+	}
+	if (n == 0U) {
+		if (ctx->tp_token_ssid[0] != '\0')
+			pool[n++] = ctx->tp_token_ssid;
+		for (uint8_t bi = 0; bi < ctx->bss_count && bi < I1905_MAX_BSS_SLOTS && n < 7U; bi++) {
+			if (ctx->bss[bi].enabled && !ctx->bss[bi].is_backhaul &&
+			    ctx->bss[bi].ssid[0] != '\0') {
+				bool dup = false;
+				for (uint8_t k = 0; k < n; k++) {
+					if (strcmp(pool[k], ctx->bss[bi].ssid) == 0) {
+						dup = true;
+						break;
+					}
+				}
+				if (!dup)
+					pool[n++] = ctx->bss[bi].ssid;
+				break;
+			}
+		}
+		if (n < 8U) {
+			bool has_zwrt = false;
+			for (uint8_t k = 0; k < n; k++) {
+				if (strcmp(pool[k], "ZWRT") == 0) {
+					has_zwrt = true;
+					break;
+				}
+			}
+			if (!has_zwrt)
+				pool[n++] = "ZWRT";
+		}
+	}
+	if (n == 0U)
+		return "ZWRT";
+	return pool[idx % n];
 }
 
 static void tp_wr_le64(uint8_t out[8], uint64_t v)
@@ -4725,8 +4846,19 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 			return;
 
 		bool anonce_changed = (memcmp(peer->tp_anonce, anonce, 32U) != 0);
+		bool prev_ready = peer->tp_pw_ready;
+		bool retry_after_54 = (!prev_ready && peer->tp_54_sent_mono > 0 &&
+				       (now_mono - peer->tp_54_sent_mono) <= 30);
 		memcpy(peer->tp_anonce, anonce, 32U);
 		if (anonce_changed) {
+			/* If RE retried 0x53 before encrypted topo sync succeeded, jump PN ahead of higher stored_pn */
+			if (prev_ready && !peer->tp_topo_synced && peer->tp_pw_ok_mono > 0 &&
+			    (now_mono - peer->tp_pw_ok_mono) <= 10 && ctx->tp_keys_ready) {
+				if (ctx->tp_ucast_pn < (1ULL << 60))
+					ctx->tp_ucast_pn += (1ULL << 42);
+				if (ctx->tp_mcast_pn < (1ULL << 60))
+					ctx->tp_mcast_pn += (1ULL << 42);
+			}
 			/* DEF-05 / PH-03: RE rebooted or restarted dms; reset pairwise, frags & topo sync state */
 			peer->tp_pw_ready = false;
 			peer->tp_topo_synced = false;
@@ -4735,16 +4867,25 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 			peer->tp_ageout_done = false;
 			peer->tp_ageout_until_mono = 0;
 			peer->tp_poll_step = 0;
-			peer->tp_pmk_alt = false;
-			peer->tp_wlan_sync_tries = 0;
-			peer->tp_wlan_sync_mono = 0;
+			if (retry_after_54) {
+				/* Previous 0x54 MIC failed on RE even with fresh ANonce: advance candidate seed */
+				peer->tp_pmk_locked = false;
+				peer->tp_pmk_idx++;
+			} else if (!peer->tp_pmk_locked) {
+				peer->tp_pmk_idx = 0;
+			}
+			if (peer->tp_wlan_sync_mono <= 0 || (now_mono - peer->tp_wlan_sync_mono) >= 60) {
+				peer->tp_wlan_sync_tries = 0;
+				peer->tp_wlan_sync_mono = 0;
+			}
 			for (unsigned int fi = 0; fi < 8U; fi++) {
 				if (ctx->frags[fi].used && memcmp(ctx->frags[fi].src_mac, src_mac, 6U) == 0)
 					ctx->frags[fi].used = false;
 			}
-		} else if (!peer->tp_pw_ready && ctx->tp_token_ssid[0] != '\0') {
-			/* RE retried 0x53 with same ANonce: toggle token seed fallback */
-			peer->tp_pmk_alt = !peer->tp_pmk_alt;
+		} else if (!prev_ready) {
+			/* RE retried 0x53 with same ANonce: advance candidate token seed */
+			peer->tp_pmk_locked = false;
+			peer->tp_pmk_idx++;
 		}
 		uint8_t z32[32] = { 0 };
 		if (anonce_changed || memcmp(peer->tp_snonce, z32, 32U) == 0) {
@@ -4753,17 +4894,8 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 		}
 
 		uint8_t tok[32], mid_buf[9];
-		const char *alt_ssid = NULL;
-		if (peer->tp_pmk_alt) {
-			for (uint8_t bi = 0; bi < ctx->bss_count && bi < I1905_MAX_BSS_SLOTS; bi++) {
-				if (ctx->bss[bi].enabled && !ctx->bss[bi].is_backhaul &&
-				    ctx->bss[bi].ssid[0] != '\0') {
-					alt_ssid = ctx->bss[bi].ssid;
-					break;
-				}
-			}
-		}
-		build_tplink_identity_token(ctx, alt_ssid, tok);
+		const char *seed_ssid = tp_pick_token_seed(ctx, peer->tp_pmk_idx);
+		build_tplink_identity_token(ctx, seed_ssid, tok);
 		if (!ctx->tp_pmk_valid || memcmp(ctx->tp_pmk_token, tok, 32U) != 0) {
 			build_tplink_ctrl_mesh_id(ctx, mid_buf);
 			zm_pbkdf2_hmac_sha1(tok, 32U, mid_buf + 1U, 8U, 4096U, ctx->tp_pmk, 32U);
@@ -4789,11 +4921,14 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 
 		if (tlv_put_tplink_sub(rtlv, sizeof(rtlv), &roff, 0x54U, pay, (uint16_t)poff) &&
 		    tlv_put_tplink_common_tail(ctx, rtlv, sizeof(rtlv), &roff)) {
+			char d54[64];
 			(void)send_cmdu_tlvs(ctx, rx_ifindex, src_mac,
 					     CMDU_VENDOR_SPECIFIC, alloc_mid(ctx),
 					     false, rtlv, roff);
-			emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
-					"tp_pw_54_tx", "Sent TP-Link pairwise M2 (0x54)");
+			peer->tp_54_sent_mono = now_mono;
+			snprintf(d54, sizeof(d54), "Sent TP-Link pairwise M2 (0x54) cand=%u",
+				 (unsigned int)peer->tp_pmk_idx);
+			emit_diag_event(ctx, now_mono, src_mac, rx_ifname, "tp_pw_54_tx", d54);
 		}
 	} else if (sub == 0x55U) {
 		/* Pairwise Message 3 (RE -> CAP): verify sub-TLV 0x05 MIC, reply 0x56 with wrapped keys */
@@ -4818,9 +4953,23 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 		uint8_t exp_mic[20];
 		zm_hmac_sha1(peer->tp_ptk, 16U, sv, mic_off, exp_mic);
 		if (!zm_const_time_eq(exp_mic, peer_mic, 16U)) {
+			peer->tp_pmk_locked = false;
+			peer->tp_pmk_idx++;
 			emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
-					"tp_pw_55_mic_fail", "TP-Link pairwise M3 (0x55) MIC mismatch");
+					"tp_pw_55_mic_fail", "TP-Link pairwise M3 (0x55) MIC mismatch; advancing token candidate");
 			return;
+		}
+		peer->tp_pmk_locked = true;
+		peer->tp_54_sent_mono = 0;
+		{
+			const char *won_seed = tp_pick_token_seed(ctx, peer->tp_pmk_idx);
+			if (ctx->ev_cb && won_seed && won_seed[0] != '\0' &&
+			    strcmp(won_seed, ctx->tp_token_ssid) != 0) {
+				char es[96], ej[144];
+				json_escape_copy(es, sizeof(es), won_seed);
+				snprintf(ej, sizeof(ej), "{\"token_ssid\":\"%s\"}", es);
+				ctx->ev_cb(ctx->cb_priv, "tp_token_resolved", peer->al_mac, rx_ifname, ej);
+			}
 		}
 
 		tp_ensure_keys(ctx);
@@ -4853,6 +5002,7 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 					     CMDU_VENDOR_SPECIFIC, alloc_mid(ctx),
 					     false, rtlv, roff);
 			peer->tp_pw_ready = true;
+			peer->tp_pw_ok_mono = now_mono;
 			peer->tp_last_bh_inform_mono = now_mono;
 			emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
 					"tp_pw_56_tx", "Completed TP-Link pairwise M4 (0x56), sending bh_info (0x4C)");
@@ -4861,7 +5011,10 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 	} else if (sub == 0x57U) {
 		/* Pairwise M5 complete ACK from RE: sync CAP MAC to RE /mapd/topology_db FIRST (before 0x0000!) */
 		peer->tp_pw_ready = true;
+		peer->tp_pw_ok_mono = now_mono;
 		peer->tp_last_bh_inform_mono = now_mono;
+		if (!peer->is_enrolled)
+			enroll_mac_runtime(ctx, peer, peer->al_mac, rx_ifname);
 		tp_sync_cap_to_re_topo_db(ctx, rx_ifindex, src_mac, false);
 	} else if (sub == 0x6AU) {
 		/*
@@ -4989,7 +5142,8 @@ static void tp_handle_vendor_sub(struct i1905_ctx *ctx, struct i1905_peer *peer,
 				tp_send_wlan_get(ctx, rx_ifindex, peer);
 			} else {
 				(void)store_sanitized_json_utf8(js_raw, jlen, peer->tp_wlan_json, sizeof(peer->tp_wlan_json));
-				if (ctx->is_controller && peer->tp_pw_ready && peer->tp_topo_synced &&
+				if (ctx->enabled && ctx->is_controller && ctx->bss_count > 0U &&
+				    peer->tp_pw_ready && peer->tp_topo_synced &&
 				    peer->tp_ageout_until_mono <= now_mono &&
 				    peer->tp_wlan_sync_tries < 2U &&
 				    (now_mono - peer->tp_wlan_sync_mono) >= 15) {
@@ -5185,6 +5339,8 @@ static void dispatch_complete_cmdu(struct i1905_ctx *ctx, int rx_ifindex,
 		if (peer->is_tplink_ez && peer->tp_ageout_until_mono > now_mono)
 			return;
 		if (peer->is_tplink_ez) {
+			emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
+					"0x0000_rx", "Received TP-Link Topology Discovery (0x0000)");
 			/* Reply immediately if peer requested discovery response (sub=0x00) */
 			size_t dp = 0;
 			while (dp + 3U <= tlvs_len) {
@@ -5251,11 +5407,28 @@ static void dispatch_complete_cmdu(struct i1905_ctx *ctx, int rx_ifindex,
 					  CMDU_TOPOLOGY_QUERY, alloc_mid(ctx),
 					  qtlvs, sizeof(qtlvs), qoff);
 	} else if (mtype == CMDU_TOPOLOGY_QUERY && ctx->enabled) {
-		uint8_t rtlvs[768], dev_info[7], sup_svc[2], op_bss[384];
-		size_t roff = 0, boff = 0;
+		uint8_t rtlvs[896], dev_info[16], sup_svc[2], op_bss[384], neigh1905[128];
+		size_t roff = 0, boff = 0, noff = 0;
 
+		/* IEEE 1905.1 §6.4.5 Device Info: advertise CAP's br-lan Ethernet interface (1000M) */
 		memcpy(dev_info, ctx->al_mac, 6);
-		dev_info[6] = 0;
+		dev_info[6] = 1U;
+		memcpy(dev_info + 7U, ctx->al_mac, 6);
+		dev_info[13] = 0x00U;
+		dev_info[14] = 0x01U; /* IEEE 802.3ab Gigabit Ethernet */
+		dev_info[15] = 0x00U; /* media_spec_len = 0 */
+
+		/* IEEE 1905.1 §6.4.9 1905 Neighbor Device TLV: link CAP <-> active agents for RE topology traverse */
+		memcpy(neigh1905, ctx->al_mac, 6);
+		noff = 6U;
+		for (unsigned int ni = 0; ni < I1905_MAX_PEERS && noff + 7U <= sizeof(neigh1905); ni++) {
+			const struct i1905_peer *np = &ctx->peers[ni];
+			if (!np->used || (now_mono - np->last_seen_mono) > 60)
+				continue;
+			memcpy(neigh1905 + noff, np->al_mac, 6);
+			neigh1905[noff + 6U] = 0x00U;
+			noff += 7U;
+		}
 		sup_svc[0] = 0x01;
 		sup_svc[1] = ctx->is_controller ? 0x00U : 0x01U;
 
@@ -5293,9 +5466,12 @@ static void dispatch_complete_cmdu(struct i1905_ctx *ctx, int rx_ifindex,
 		bool is_tp = (peer && peer->is_tplink_ez);
 		if (is_tp) {
 			uint8_t b_one = 0x01U;
+			emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
+					"0x0002_rx", "Received TP-Link Topology Query (0x0002), replying 0x0003");
 			(void)tlv_put_tplink_sub(rtlvs, sizeof(rtlvs), &roff, 0x92U, &b_one, 1U);
 		}
-		if (tlv_put(rtlvs, sizeof(rtlvs), &roff, TLV_DEVICE_INFORMATION, dev_info, 7) &&
+		if (tlv_put(rtlvs, sizeof(rtlvs), &roff, TLV_DEVICE_INFORMATION, dev_info, sizeof(dev_info)) &&
+		    (noff <= 6U || tlv_put(rtlvs, sizeof(rtlvs), &roff, TLV_1905_NEIGHBOR, neigh1905, (uint16_t)noff)) &&
 		    tlv_put(rtlvs, sizeof(rtlvs), &roff, TLV_MAP_SUPPORTED_SERVICE, sup_svc, 2) &&
 		    tlv_put(rtlvs, sizeof(rtlvs), &roff, TLV_MAP_AP_OPERATIONAL_BSS,
 			    op_bss, (uint16_t)boff) &&
@@ -6370,6 +6546,7 @@ void i1905_rx_packet(struct i1905_ctx *ctx, int rx_ifindex, const char *rx_ifnam
 {
 	if (!pkt || pkt_len < sizeof(struct i1905_cmdu_hdr) + 3U)
 		return;
+	ctx->last_tick_mono = now_mono;
 	if (memcmp(src_mac, ctx->al_mac, 6) == 0)
 		return;
 
@@ -6439,8 +6616,41 @@ void i1905_rx_packet(struct i1905_ctx *ctx, int rx_ifindex, const char *rx_ifnam
 		}
 		if (is_single_frag && body_cap >= 15U && body[0] == TLV_VENDOR_SPECIFIC &&
 		    rd_be16(body + 1U) >= 12U &&
-		    memcmp(body + 3U, TPLINK_1905_OUI, 3U) == 0 && body[6] == 0x59U)
+		    memcmp(body + 3U, TPLINK_1905_OUI, 3U) == 0 && body[6] == 0x59U) {
 			ctx->tp_dec_fail++;
+			/*
+			 * Cold-start / post-sysupgrade fast recovery: an already-paired TP-Link RE
+			 * is still transmitting with pre-reboot CCM keys. Register the peer and
+			 * kick RE via plaintext 0x0000 + fresh-key 0x4C so RE triggers 0x53 immediately.
+			 */
+			if (ctx->is_controller && ctx->enabled) {
+				struct i1905_peer *ep = find_peer_by_src_or_al(ctx, src_mac);
+				bool is_enr = i1905_is_mac_enrolled(ctx, src_mac) ||
+					      i1905_is_tp_enrolled(ctx, src_mac);
+				if (!ep && is_enr)
+					ep = find_or_alloc_peer(ctx, src_mac, src_mac, rx_ifindex, rx_ifname, now_mono);
+				if (ep) {
+					ep->is_tplink_ez = true;
+					ep->is_zte_oem = false;
+					if (ep->vendor[0] == '\0' || strcmp(ep->vendor, "Generic-1905") == 0)
+						snprintf(ep->vendor, sizeof(ep->vendor), "TP-Link");
+					if (is_enr)
+						ep->is_enrolled = true;
+					ep->tp_pw_ready = false;
+					ep->last_seen_mono = now_mono;
+					if (ep->tp_ageout_until_mono <= now_mono &&
+					    (now_mono - ep->tp_last_rekey_kick_mono) >= 3) {
+						ep->tp_last_rekey_kick_mono = now_mono;
+						tp_send_cap_discovery(ctx, rx_ifindex);
+						tp_send_bh_info_inform(ctx, rx_ifindex);
+						emit_diag_event(ctx, now_mono, src_mac, rx_ifname,
+								"tp_rekey_kick",
+								"Undecryptable 0x59 from TP-Link RE; sent 0x0000+0x4C to trigger 0x53");
+					}
+				}
+			}
+			return;
+		}
 	}
 
 	if (is_single_frag) {
@@ -6603,6 +6813,7 @@ void i1905_rx_packet(struct i1905_ctx *ctx, int rx_ifindex, const char *rx_ifnam
 
 void i1905_periodic_tick(struct i1905_ctx *ctx, int64_t now_mono)
 {
+	ctx->last_tick_mono = now_mono;
 	wsc_prune_sessions(ctx, now_mono);
 
 	/* 1. Active WPS Zero-Touch L2 Onboarding window (including blind-plug WAN port, R2-025) */
@@ -6684,8 +6895,8 @@ void i1905_periodic_tick(struct i1905_ctx *ctx, int64_t now_mono)
 	}
 	if (ctx->is_controller && (now_mono - ctx->last_tp_bh_mono) >= 3 &&
 	    !tp_ageout_active(ctx, now_mono)) {
-		bool has_tp_peer = false;
-		for (unsigned int i = 0; i < I1905_MAX_PEERS; i++) {
+		bool has_tp_peer = (ctx->tp_enrolled_count > 0U);
+		for (unsigned int i = 0; !has_tp_peer && i < I1905_MAX_PEERS; i++) {
 			if (ctx->peers[i].used && ctx->peers[i].is_tplink_ez &&
 			    (ctx->peers[i].tp_pw_ready || ctx->peers[i].is_enrolled) &&
 			    (now_mono - ctx->peers[i].last_seen_mono) <= 45) {

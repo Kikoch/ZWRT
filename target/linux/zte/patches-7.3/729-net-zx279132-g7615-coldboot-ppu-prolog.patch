@@ -268,7 +268,7 @@ strictly gated on is_zx279132 / zte,zx279132, zero impact on ZX279133):
  	eth->ppu_sqm_ext_loaded = false;
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -2772,6 +2772,13 @@
+@@ -2809,6 +2809,13 @@
  	 * unlatched and causes IDM to fetch garbage DMA addresses on RX.
  	 */
  	value = eth->idm_cfg_saved[0];

@@ -5,8 +5,113 @@ STOP=15
 USE_PROCD=1
 
 PROG_CTL="/usr/libexec/prism/prism-ctl"
+PROG_RUN="/usr/libexec/prism/prism-run"
 RUNTIME_DIR="/var/run/prism"
 POSTUP_PID_FILE="/var/run/prism/postup.pid"
+
+compute_go_mem_params() {
+	local core_type="${1:-mihomo}"
+	local uci_limit="" uci_gogc="" mem_kb=0 k v mem_mib=0
+
+	GO_MEMLIMIT=""
+	GO_GOGC=""
+
+	config_get uci_limit config mem_limit ""
+	config_get uci_gogc config gogc ""
+
+	if [ -r /proc/meminfo ]; then
+		while read -r k v _; do
+			if [ "$k" = "MemTotal:" ]; then
+				case "$v" in
+					''|*[!0-9]*) ;;
+					*) mem_kb="$v" ;;
+				esac
+				break
+			fi
+		done < /proc/meminfo
+	fi
+
+	case "$uci_limit" in
+		0|off|OFF|none|NONE|disabled)
+			GO_MEMLIMIT=""
+			;;
+		''|auto|AUTO)
+			if [ "$mem_kb" -gt 0 ]; then
+				if [ "$core_type" = "singbox" ]; then
+					# Match sing-box-zte common/zxsec/memtune.go tiers so upstream
+					# sing-box binaries also get identical OOM protection.
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_MEMLIMIT="24MiB"
+					elif [ "$mem_kb" -le 393216 ]; then
+						GO_MEMLIMIT="36MiB"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_MEMLIMIT="56MiB"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_MEMLIMIT="96MiB"
+					fi
+				else
+					# Mihomo needs ~25% of MemTotal (e.g. ~101MiB on 406MiB 512M boards)
+					# to hold rulesets/geodata without GC thrashing while preventing OOM.
+					mem_mib=$((mem_kb / 4096))
+					if [ "$mem_kb" -le 196608 ]; then
+						[ "$mem_mib" -lt 24 ] && mem_mib=24
+						[ "$mem_mib" -gt 32 ] && mem_mib=32
+					elif [ "$mem_kb" -le 393216 ]; then
+						[ "$mem_mib" -lt 36 ] && mem_mib=36
+					else
+						[ "$mem_mib" -lt 48 ] && mem_mib=48
+						[ "$mem_mib" -gt 512 ] && mem_mib=512
+					fi
+					GO_MEMLIMIT="${mem_mib}MiB"
+				fi
+			fi
+			;;
+		*[!0-9]*)
+			if printf '%s' "$uci_limit" | grep -Eq '^[0-9]+([KMGT]i?B|B)$'; then
+				GO_MEMLIMIT="$uci_limit"
+			fi
+			;;
+		*)
+			[ "$uci_limit" -ge 16 ] 2>/dev/null && GO_MEMLIMIT="${uci_limit}MiB"
+			;;
+	esac
+
+	case "$uci_gogc" in
+		off|OFF)
+			GO_GOGC="off"
+			;;
+		''|auto|AUTO)
+			if [ "$mem_kb" -gt 0 ]; then
+				if [ "$core_type" = "singbox" ]; then
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_GOGC="40"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_GOGC="50"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_GOGC="65"
+					fi
+				else
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_GOGC="30"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_GOGC="40"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_GOGC="50"
+					else
+						GO_GOGC="60"
+					fi
+				fi
+			fi
+			;;
+		*[!0-9]*)
+			;;
+		*)
+			if [ "$uci_gogc" -ge 10 ] && [ "$uci_gogc" -le 500 ]; then
+				GO_GOGC="$uci_gogc"
+			fi
+			;;
+	esac
+}
 
 kill_stale_postup() {
 	if [ -f "$POSTUP_PID_FILE" ]; then
@@ -35,7 +140,7 @@ prism_core_pids() {
 		if [ -r "/proc/$p/comm" ]; then
 			comm="$(cat "/proc/$p/comm" 2>/dev/null || true)"
 			case "$comm" in
-				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|luci-sysupgrade*) continue ;;
+				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|prism-run|luci-sysupgrade*) continue ;;
 			esac
 		fi
 		seen="${seen:+$seen }$p"
@@ -131,17 +236,28 @@ start_service() {
 		return 1
 	}
 
+	compute_go_mem_params "$core_type"
+
 	procd_open_instance "core"
-	if [ "$core_type" = "singbox" ]; then
-		logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload)"
+	if [ -x "$PROG_RUN" ]; then
+		if [ "$core_type" = "singbox" ]; then
+			logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		else
+			logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		fi
+		procd_set_param command "$PROG_RUN" "$core_type" "$core_bin"
+	elif [ "$core_type" = "singbox" ]; then
+		logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
 		procd_set_param command "$core_bin" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color
 	else
-		logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload)"
+		logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
 		procd_set_param command "$core_bin" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml"
 	fi
 	if [ "$npu_offload" -eq 0 ]; then
-		procd_set_param env MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1
+		procd_append_param env MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1
 	fi
+	[ -n "$GO_MEMLIMIT" ] && procd_append_param env "GOMEMLIMIT=$GO_MEMLIMIT"
+	[ -n "$GO_GOGC" ] && procd_append_param env "GOGC=$GO_GOGC"
 	procd_set_param limits nofile="65535 65535"
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1

@@ -1414,27 +1414,57 @@ static void save_factory_cache(const char *path, const struct zte_factory_info *
 
 static int parse_paramtag_file(const char *path, struct zte_factory_info *out)
 {
-	size_t max_read = 256 * 1024;
+	const size_t max_read = 4U * 1024U * 1024U;
+	size_t cap = 64U * 1024U, total = 0U;
 	uint8_t *buf;
-	ssize_t n;
 	int fd, ret;
 
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return -errno;
-	buf = malloc(max_read);
+	buf = malloc(cap);
 	if (!buf) {
 		close(fd);
 		return -ENOMEM;
 	}
-	n = read(fd, buf, max_read);
+	for (;;) {
+		if (total == cap) {
+			uint8_t *nb;
+
+			if (cap >= max_read)
+				break;
+			cap *= 2U;
+			if (cap > max_read)
+				cap = max_read;
+			nb = realloc(buf, cap);
+			if (!nb) {
+				zte_secure_zero(buf, total);
+				free(buf);
+				close(fd);
+				return -ENOMEM;
+			}
+			buf = nb;
+		}
+		ssize_t n = read(fd, buf + total, cap - total);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			zte_secure_zero(buf, total);
+			free(buf);
+			close(fd);
+			return -EIO;
+		}
+		if (n == 0)
+			break;
+		total += (size_t)n;
+	}
 	close(fd);
-	if (n <= 0) {
+	if (total == 0U) {
 		free(buf);
 		return -EIO;
 	}
-	ret = zte_parse_paramtag_buf(buf, (size_t)n, out);
-	zte_secure_zero(buf, (size_t)n);
+	ret = zte_parse_paramtag_buf(buf, total, out);
+	zte_secure_zero(buf, total);
 	free(buf);
 	return ret;
 }
@@ -1471,7 +1501,8 @@ int zte_load_factory_info(struct zte_factory_info *out, bool force_refresh)
 
 	{
 		static const char * const part_names[] = {
-			"parameter tags", "parameter_tags", "tagparam", "wlan"
+			"parameter tags", "parameter_tags", "tagparam", "wlan",
+			"wlan_ext"
 		};
 		char first_idx[32] = "";
 		bool any_part = false;

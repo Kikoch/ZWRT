@@ -1395,7 +1395,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +		 *  - p2-8 (+0x08 bit 11): mux 1 = gpio2.1 (opsd-gpios).
 +		 *  - p2-9 (+0x08 bit 12): mux 1 = gpio2.2 (txp-gpios, active-low).
 +		 */
-+		if (pon->pinctrl_base) {
++		if (pon->pinctrl_base && !pon->dev->pins) {
 +			u32 val, next;
 +
 +			if (pon->use_hw_i2c0) {

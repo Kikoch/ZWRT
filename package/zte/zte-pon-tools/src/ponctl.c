@@ -284,6 +284,10 @@ static void read_optical_telemetry(int bus_override, int mode_hint,
 			     mtd_idx, sizeof(mtd_idx)) == 0 ||
 	    zte_find_mtd_dev("parameter tags", mtd_dev, sizeof(mtd_dev),
 			     mtd_idx, sizeof(mtd_idx)) == 0 ||
+	    zte_find_mtd_dev("wlan", mtd_dev, sizeof(mtd_dev),
+			     mtd_idx, sizeof(mtd_idx)) == 0 ||
+	    zte_find_mtd_dev("wlan_ext", mtd_dev, sizeof(mtd_dev),
+			     mtd_idx, sizeof(mtd_idx)) == 0 ||
 	    zte_find_mtd_dev("usercfg", mtd_dev, sizeof(mtd_dev),
 			     mtd_idx, sizeof(mtd_idx)) == 0) {
 		snprintf(opt->calib_part, sizeof(opt->calib_part), "%.15s", mtd_idx);

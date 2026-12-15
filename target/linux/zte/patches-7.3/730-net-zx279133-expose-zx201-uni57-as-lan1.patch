@@ -344,7 +344,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	if (ret)
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1699,6 +1699,7 @@
+@@ -1736,6 +1736,7 @@
  			}
  
  			bool zx201_sw_stripped = false;
@@ -352,7 +352,7 @@ routing, and indirect flowtable / WAN vport ownership.
  
  			if (source_port >= 49U && source_port <= 54U) {
  				dev_kfree_skb_any(skb);
-@@ -1761,7 +1762,43 @@
+@@ -1798,7 +1799,43 @@
  					rcu_read_unlock();
  					goto release_desc;
  				}
@@ -397,7 +397,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					rx_ndev = eth->ndev;
  					if (zx201_rx && skb->len >= VLAN_ETH_HLEN &&
  					    get_unaligned_be16(skb->data + 2 * ETH_ALEN) ==
-@@ -1797,6 +1834,8 @@
+@@ -1834,6 +1871,8 @@
  				if (!rx_ndev || !netif_running(rx_ndev)) {
  					if (rx_ndev)
  						zx279133_stats_rx_dropped(eth, rx_ndev);
@@ -406,7 +406,7 @@ routing, and indirect flowtable / WAN vport ownership.
  					dev_kfree_skb_any(skb);
  					goto release_desc;
  				}
-@@ -1852,8 +1891,12 @@
+@@ -1889,8 +1928,12 @@
  							       skb);
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
@@ -454,7 +454,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			*gemport = ZX279133_ZX201_UNI_PORT;
  		/* All direct Ethernet WAN ports egress via SSCH (8 queues) */
  		if (role == ZX279133_FLOW_PORT_WAN && pon_tcont)
-@@ -2972,7 +2977,9 @@
+@@ -2971,7 +2976,9 @@
  		   hw_port < ARRAY_SIZE(snap.lan_subif_idx) &&
  		   !snap.lan_subif_idx[hw_port] &&
  		   (snap.lan_port_mask & BIT(hw_port))) {
@@ -465,7 +465,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			    ZX279133_ZX201_UNI_PORT : hw_port;
  		*br_bit = (u8)BIT(match_k);
  		ok = true;
-@@ -2988,7 +2995,8 @@
+@@ -2987,7 +2994,8 @@
  		    (snap.lan_tag_mask & BIT(hw_port)) &&
  		    snap.lan_subif_idx[hw_port] == port_ifindex) {
  			*npu_port = (eth->zx201_tagging &&
@@ -475,7 +475,7 @@ routing, and indirect flowtable / WAN vport ownership.
  				    ZX279133_ZX201_UNI_PORT : hw_port;
  			*br_bit = (u8)BIT(match_k);
  			ok = true;
-@@ -3649,10 +3657,14 @@
+@@ -3648,10 +3656,14 @@
  			if (eth->ndev &&
  			    (wan_mask & BIT(eth->primary_hw_port)) &&
  			    ((pass == 0) == (eth->primary_hw_port == active_wan)) &&
@@ -492,7 +492,7 @@ routing, and indirect flowtable / WAN vport ownership.
  			for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
  				ndev = eth->phys_ports[i].ndev;
  				if (ndev &&
-@@ -4179,8 +4191,13 @@
+@@ -4178,8 +4190,13 @@
  		    !netif_is_bridge_port(ndev))
  			n += sysfs_emit_at(buf, n, "%s ", ndev->name);
  		rcu_read_unlock();

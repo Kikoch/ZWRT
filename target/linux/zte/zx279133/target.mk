@@ -13,6 +13,8 @@ KERNELNAME:=Image dtbs
 #    SM4/SM3, 3DES/DES, SHA1/224/256/384/512, MD5) & XFRM/IPsec ESP GRO offload
 # 5. Userspace OpenSSL /dev/crypto + kTLS engine & benchmark utilities
 # 6. Cortex-A53 multicore RPS/XPS steering & CPUFreq scaling
+# 7. INET/INET6 sock_diag (inet/tcp/udp/raw_diag) for ss/proxy lookups and to
+#    prevent kmodloader request_module("net-pf-16-proto-4-type-10") avalanches
 DEFAULT_PACKAGES += \
 	kmod-zte-npu \
 	kmod-npu-tun \
@@ -45,6 +47,7 @@ DEFAULT_PACKAGES += \
 	luci-proto-wireguard \
 	luci-proto-gre \
 	ethtool \
+	kmod-inet-diag \
 	kmod-ipsec \
 	kmod-ipsec4 \
 	kmod-ipsec6 \

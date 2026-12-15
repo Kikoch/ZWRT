@@ -154,13 +154,14 @@ static void ensure_pon_netdev_up(void)
 #endif
 }
 
-#define MAX_CALIB_MOUNTS	5U
+#define MAX_CALIB_MOUNTS	7U
 
 struct calib_mount {
 	char dir[256];
 	char part_idx[32];
 	char part_name[32];
 	bool mounted;
+	bool staged_tmp;
 };
 
 struct calib_cfg_map {
@@ -1560,13 +1561,14 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 	}
 
 #ifdef __linux__
-	static const char * const groups[4][3] = {
+	static const char * const groups[5][3] = {
 		{ "GN25L95_datas",  "GN25L95-datas",  NULL },
 		{ "parameter tags", "parameter_tags", "tagparam" },
 		{ "wlan",           NULL,             NULL },
+		{ "wlan_ext",       NULL,             NULL },
 		{ "usercfg",        NULL,             NULL },
 	};
-	for (size_t g = 0; g < 4 && nmnts < MAX_CALIB_MOUNTS; g++) {
+	for (size_t g = 0; g < 5 && nmnts < MAX_CALIB_MOUNTS; g++) {
 		char mtd_dev[64], pidx[32];
 		const char *matched_name = NULL;
 
@@ -1601,6 +1603,23 @@ static void mount_all_calib_sources(struct calib_mount mounts[MAX_CALIB_MOUNTS],
 			nmnts++;
 		} else {
 			(void)rmdir(mnt_dir);
+		}
+	}
+	if (nmnts < MAX_CALIB_MOUNTS) {
+		char concat_dir[128];
+
+		snprintf(concat_dir, sizeof(concat_dir),
+			 "/tmp/.zte-pon-calib-mnt-concat-%d", (int)getpid());
+		if (zte_stage_concat_jffs2_calib("parameter tags", "wlan",
+						 concat_dir) > 0) {
+			snprintf(mounts[nmnts].dir, sizeof(mounts[nmnts].dir),
+				 "%s", concat_dir);
+			snprintf(mounts[nmnts].part_idx, sizeof(mounts[nmnts].part_idx),
+				 "concat");
+			snprintf(mounts[nmnts].part_name, sizeof(mounts[nmnts].part_name),
+				 "parameter tags+wlan");
+			mounts[nmnts].staged_tmp = true;
+			nmnts++;
 		}
 	}
 	if (nmnts < MAX_CALIB_MOUNTS && !zc_root_prefix()[0]) {
@@ -1954,6 +1973,8 @@ int zte_pon_calibrate_main(int argc, char **argv)
 
 out_cleanup:
 	for (size_t i = 0; i < nmnts; i++) {
+		if (mounts[i].staged_tmp)
+			zte_cleanup_staged_dir(mounts[i].dir);
 #ifdef __linux__
 		if (mounts[i].mounted) {
 			(void)umount(mounts[i].dir);

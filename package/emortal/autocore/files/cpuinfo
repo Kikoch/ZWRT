@@ -60,6 +60,20 @@ case "$DISTRIB_TARGET" in
 		cpu_temp="$(sensors "k10temp-*" 2>"/dev/null" | awk '/Tctl|Tdie/ {print $2}' | head -n1 | tr -d "+")"
 	fi
 	;;
+"zte"/*)
+	for hw in /sys/class/hwmon/hwmon*; do
+		case "$(cat "$hw/name" 2>"/dev/null")" in
+		zx279132_pvt|zx279133_pvt) ;;
+		*) continue ;;
+		esac
+		cpu_temp="$(awk '{printf("%.1f°C", $0 / 1000)}' "$hw/temp1_input" 2>"/dev/null")"
+		[ -n "${cpu_temp}" ] && break
+	done
+	if [ -z "${cpu_temp}" ]; then
+		[ ! -e "$THERMAL_PATH/thermal_zone0/temp" ] || \
+			cpu_temp="$(awk '{printf("%.1f°C", $0 / 1000)}' "$THERMAL_PATH/thermal_zone0/temp" 2>"/dev/null")"
+	fi
+	;;
 *)
 	[ ! -e "$THERMAL_PATH/thermal_zone0/temp" ] || \
 		cpu_temp="$(awk '{printf("%.1f°C", $0 / 1000)}' "$THERMAL_PATH/thermal_zone0/temp")"

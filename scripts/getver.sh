@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 export LANG=C
 export LC_ALL=C
-[ -n "$TOPDIR" ] && cd $TOPDIR
+if [ -n "$TOPDIR" ]; then
+	cd "$TOPDIR" || {
+		echo "getver: cannot enter TOPDIR '$TOPDIR'" >&2
+		exit 1
+	}
+fi
 
 GET_REV=$1
 

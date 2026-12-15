@@ -5592,7 +5592,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  					if (eth->wifi_stas[i].valid &&
  					    eth->wifi_stas[i].vport ==
  						    target_vport) {
-@@ -2278,7 +2336,8 @@
+@@ -2333,7 +2391,8 @@
  		 * invalid so Pass 0 clears its ZCAM slot before Pass 1 inserts.
  		 */
  		if (mac && is_valid_ether_addr(mac)) {
@@ -5602,7 +5602,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				struct zx279133_wifi_sta_entry *other =
  					&eth->wifi_stas[j];
  
-@@ -2286,6 +2345,7 @@
+@@ -2341,6 +2400,7 @@
  				    !ether_addr_equal(other->mac, mac))
  					continue;
  				other->valid = false;
@@ -5610,7 +5610,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				other->dirty = true;
  				for (b = 0; b < ZTE_WOE_REORDER_MAX_BAIDS; b++) {
  					if (eth->wifi_bas[b].valid &&
-@@ -2333,6 +2393,7 @@
+@@ -2388,6 +2448,7 @@
  			eth_zero_addr(sta->mac);
  		WRITE_ONCE(sta->last_hw_active, jiffies);
  		sta->valid = true;
@@ -5618,7 +5618,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		sta->dirty = true;
  		need_work = true;
  	} else {
-@@ -2340,6 +2401,7 @@
+@@ -2395,6 +2456,7 @@
  			unsigned int b;
  
  			sta->valid = false;
@@ -5626,7 +5626,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			sta->dirty = true;
  			need_work = true;
  			/* Tear down all HW BA sessions owned by this STA */
-@@ -2822,7 +2884,7 @@
+@@ -2877,7 +2939,7 @@
  		seq_printf(s,
  			   "soc=%s mode=%s d15=%u d16=%u d17=%u d21=%u wmm_qos=%u woe_present=%u woe_enabled=%u static_key=%u red_relaxed=%u reorder=%u(active=%u,dual=%u/cap=%u,en=%#x,tu=%#x,age=%#x/%#x,bar=%lld/%lld) stas=%u(zcam=%u,mul=%u) trap62=%lld(p49=%lld,p51=%lld,r14=%lld,last_reason=0x%02x,port=%u) trap63=%lld trap_short=%lld trap_lp13b=%lld q16_23=%lld(irqs=%lld) trap64_tx=%lld rls_recycled=%lld roam_stale_del_ignored=%lld tun_xmit=%lld(%lldB) fakeip_bypass=%lld\n",
  			   eth->is_zx279132 ? "zx279132" : "zx279133",
@@ -5635,7 +5635,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   eth->ppu_wifi_d15_loaded ? 1U : 0U,
  			   eth->ppu_wifi_d16_loaded ? 1U : 0U,
  			   eth->ppu_wifi_d17_loaded ? 1U : 0U,
-@@ -2875,7 +2937,7 @@
+@@ -2930,7 +2992,7 @@
  
  		if (!sl->used || sl->is_usb)
  			continue;
@@ -5644,7 +5644,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   sl->vport, sl->ifname,
  			   sl->band_idx ? "5g/6g" : "2.4g",
  			   sl->is_wan ? "WAN" : "LAN",
-@@ -2883,6 +2945,7 @@
+@@ -2938,6 +3000,7 @@
  			   READ_ONCE(sl->isolate) ? 'I' : '-',
  			   READ_ONCE(sl->hairpin_cpu) ? 'H' : '-',
  			   READ_ONCE(sl->mc2uc) ? 'M' : '-',
@@ -5652,7 +5652,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			   sl->bssid,
  			   (long long)atomic64_read(&sl->up_ppu_packets),
  			   (long long)atomic64_read(&sl->up_ppu_bytes),
-@@ -3005,6 +3068,38 @@
+@@ -3060,6 +3123,38 @@
  #endif
  }
  
@@ -5691,7 +5691,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_wifi_init(struct zx279133_eth *eth)
  {
  	unsigned int i;
-@@ -3018,6 +3113,7 @@
+@@ -3073,6 +3168,7 @@
  		spin_lock_init(&eth->wifi_rx_rls_lock[i]);
  	atomic_set(&eth->wifi_rx_rls_active, 0);
  	bitmap_zero(eth->wifi_sta_slot_used, ZX279133_WIFI_MAX_STA_SLOTS);
@@ -5886,7 +5886,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			continue;
  		if (!is_vlan_dev(sl)) {
  			u8 wifi_vp = 0;
-@@ -2204,7 +2243,8 @@
+@@ -2203,7 +2242,8 @@
  				uc_info = pinfo;
  				continue;
  			}
@@ -5896,7 +5896,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				continue;
  			if (!is_vlan_dev(sl) && netif_running(sl) &&
  			    !zx279133_multi_dev_hw_port(eth, sl, &hw_port,
-@@ -2457,7 +2497,8 @@
+@@ -2456,7 +2496,8 @@
  
  		if (netdev_master_upper_dev_get_rcu(sl) != br ||
  		    !netif_running(sl) ||
@@ -5906,7 +5906,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			continue;
  		if (pon_ndev &&
  		    (sl == pon_ndev ||
-@@ -2524,7 +2565,8 @@
+@@ -2523,7 +2564,8 @@
  			     (is_vlan_dev(sl) &&
  			      vlan_dev_real_dev(sl) == pon_ndev)))
  				continue;
@@ -5916,7 +5916,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				continue;
  
  			flags = vinfo.flags &
-@@ -2699,7 +2741,7 @@
+@@ -2698,7 +2740,7 @@
  	}
  
  	/*
@@ -5925,7 +5925,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	 * (has_pon = false, >= 2 wired LAN ports), including br-lan when PON is
  	 * unplugged/unregistered (Issue #59) or on pure Ethernet setups.
  	 */
-@@ -3084,7 +3126,7 @@
+@@ -3083,7 +3125,7 @@
  
  /*
   * Must be called under rcu_read_lock(). Returns true when (br_dev, br_vid)
@@ -5934,7 +5934,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
   * or software-bridged optical domain) with zero L3 host router termination on
   * that bridge/VLAN, so FDB learn/ageing events on it never invalidate
   * unrelated L3 flowtable entries.
-@@ -3961,6 +4003,7 @@
+@@ -3960,6 +4002,7 @@
  {
  	struct zx279133_eth *eth;
  	struct zx279133_tun_ctx *ctx;
@@ -5942,7 +5942,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	unsigned int g, start;
  	u64 xmit_pkts = 0, xmit_bytes = 0, csum_valid = 0;
  	u64 route_hits = 0, bypass_hits = 0, ring_drops = 0, fallbacks = 0;
-@@ -3994,12 +4037,16 @@
+@@ -3993,12 +4036,16 @@
  			kfree(kcmd);
  			return -ENODEV;
  		}
@@ -5960,7 +5960,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			return ret;
  		}
  	} else if (req->op == ZTE_NPU_TUN_OP_GET) {
-@@ -4059,6 +4106,10 @@
+@@ -4058,6 +4105,10 @@
  	rcu_read_unlock();
  	mutex_unlock(&eth->datapath_lock);
  	mutex_unlock(&np->access);
@@ -5971,7 +5971,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  	return 0;
  }
  EXPORT_SYMBOL_GPL(zte_nppt_tun_op);
-@@ -4483,7 +4534,7 @@
+@@ -4482,7 +4533,7 @@
  
  /*
   * OEM MAC policers use independent source/destination binding ranges
@@ -5980,7 +5980,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
   * gated solely on SDT 1 BIT(26) (mac_global), independent of global SQM.
   */
  int zte_nppt_meter_mac_get(struct zte_nppt *np,
-@@ -4656,3 +4707,38 @@
+@@ -4655,3 +4706,38 @@
  	return np && np->eth ? atomic64_read(&np->eth->rx_sqm_port_hints) : 0ULL;
  }
  EXPORT_SYMBOL_GPL(zte_nppt_seddr_port_hits);
@@ -8296,7 +8296,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  		ret = zx279133_lan_port_bringup(eth);
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1640,7 +1640,7 @@
+@@ -1677,7 +1677,7 @@
  					atomic64_inc(&eth->wifi_q16_23_rx_packets);
  
  				/*
@@ -8305,7 +8305,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  				 * pointers to MT7916 RX buffers (0x62/0x63,
  				 * word1 BIT(29), or Queue 15 13B low-power RX_DMAD).
  				 * Strictly gated on woe_active so non-Wi-Fi boards
-@@ -2933,9 +2933,17 @@
+@@ -2970,9 +2970,17 @@
  		if (eth->lan_ndev && i < eth->lan_ndev->num_tx_queues)
  			netdev_tx_reset_queue(netdev_get_tx_queue(eth->lan_ndev, i));
  		{
