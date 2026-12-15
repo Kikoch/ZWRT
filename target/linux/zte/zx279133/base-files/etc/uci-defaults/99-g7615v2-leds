@@ -1,0 +1,29 @@
+#!/bin/sh
+# G7615V2 前面板 LED：board.d/01_leds 没有本板分支，这里补 netdev 绑定。
+# PON/LOS 由 zte-pond 按绿色:pon / 红色:los 的 classdev 名认领，不要接管。
+# WLAN 灯：BOM swap 批次经 §6 对调后 green:wlan=gpio1.13(丝印 WLAN)，default-on 常亮。
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "zte,g7615v2" ] || exit 0
+
+add_led() {
+	uci -q delete "system.$1"
+	uci set "system.$1=led"
+	uci set "system.$1.name=$2"
+	uci set "system.$1.sysfs=$3"
+	uci set "system.$1.trigger=netdev"
+	uci set "system.$1.dev=$4"
+	uci set "system.$1.mode=link tx rx"
+}
+
+add_led led_lan1 LAN1 green:lan1 lan1
+add_led led_lan2 LAN2 green:lan2 lan2
+add_led led_lan3 LAN3 green:lan3 lan3
+add_led led_lan4 LAN4 green:lan4 lan4
+
+# WLAN: DTS phy0tpt 在 mt76 AP 模式不触发，default-on 常亮
+uci -q delete system.led_wlan
+uci set system.led_wlan=led
+uci set system.led_wlan.name='WLAN'
+uci set system.led_wlan.sysfs='green:wlan'
+uci set system.led_wlan.trigger='default-on'
+
+uci commit system

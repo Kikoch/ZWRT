@@ -45,6 +45,13 @@
 #define ZX201_REG_PLOAMD_DATA1		0x0304a2U /* dplm_data1 (mod=5 raw=0x11288) */
 #define ZX201_REG_PLOAMD_DATA2		0x0304a3U /* dplm_data2 (mod=5 raw=0x1128c) */
 #define ZX201_REG_PLOAMD_STA		0x0304a4U /* cpu_sendplm_cntdplm_sta */
+/* ITU-T G.984.3 Table 9-1 downstream PLOAM message IDs (matches ZX279201 FW) */
+#define ZX201_PLOAMD_UPSTREAM_OVERHEAD	0x01U /* broadcast 0xff */
+#define ZX201_PLOAMD_SERIAL_NUMBER_REQ	0x02U /* broadcast 0xff, 10 zero bytes */
+#define ZX201_PLOAMD_ASSIGN_ONU_ID	0x03U /* payload: onu_id, 8-byte SN, rsvd */
+#define ZX201_PLOAMD_RANGING_TIME	0x04U /* payload: path, EqD msb..lsb, rsvd */
+#define ZX201_PLOAMD_DEACTIVATE_ONU_ID	0x05U
+#define ZX201_PLOAMD_DISABLE_SN		0x06U
 #define ZX201_REG_OMCI_CFG_DAH		0x050002U /* mod=1 raw=0x408 */
 #define ZX201_REG_OMCI_CFG_DAL_SAH	0x050003U /* mod=1 raw=0x40c */
 #define ZX201_REG_OMCI_CFG_SAL		0x050004U /* mod=1 raw=0x410 */
@@ -148,6 +155,12 @@ struct fttr_ctx {
 	struct ux3326_ctx bosa;
 	struct fttr_onu onus[FTTR_MAX_ONUS];
 	uint16_t omci_tid_seq;
+
+	/* GPON discovery state machine (Serial_Number_Request cycle) */
+	int64_t discover_last_mono;	/* last Serial_Number_Request broadcast */
+	uint32_t discover_ploamu_baseline; /* PLOAMU_OK count at last check */
+	uint32_t discover_responses;	/* # PLOAMu responses observed since start */
+	uint8_t discover_pending_id;	/* ONU-ID awaiting Assign_ONU-ID (0=none) */
 };
 
 /* ux3326.c */
@@ -165,6 +178,11 @@ int zx201_olt_diag(void);
 int zx201_olt_hw_init(struct fttr_ctx *ctx);
 int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on);
 bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx);
+int zx201_olt_send_serial_number_request(struct fttr_ctx *ctx);
+int zx201_olt_assign_onu_id(struct fttr_ctx *ctx, uint8_t onu_id,
+			    const uint8_t raw_sn[8]);
+int zx201_olt_send_ranging_time(struct fttr_ctx *ctx, uint8_t onu_id,
+				uint16_t eqd_bits);
 int zx201_olt_isolate_onu(struct fttr_ctx *ctx, uint8_t onu_id, bool isolate);
 int zx201_olt_reboot_onu(struct fttr_ctx *ctx, uint8_t onu_id);
 void zx201_led_update(struct fttr_ctx *ctx);

@@ -196,6 +196,12 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_double(&b, "olt_vcc_v", g_ctx.bosa.vcc_v);
 	blobmsg_add_u8(&b, "rogue_alarm", g_ctx.rogue_alarm);
 	blobmsg_add_u32(&b, "rogue_slot", (uint32_t)g_ctx.rogue_slot);
+	blobmsg_add_u32(&b, "discover_responses", g_ctx.discover_responses);
+	blobmsg_add_u32(&b, "discover_pending_id", (uint32_t)g_ctx.discover_pending_id);
+	blobmsg_add_u32(&b, "discover_since_last_req_s",
+			g_ctx.discover_last_mono > 0 &&
+			mono_now >= g_ctx.discover_last_mono ?
+			(uint32_t)(mono_now - g_ctx.discover_last_mono) : 0);
 
 	void *arr = blobmsg_open_array(&b, "onus");
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
@@ -356,11 +362,27 @@ static void poll_timer_cb(struct uloop_timeout *t)
 		g_ctx.idle_ticks = 0;
 		next_ms = 2000;
 	} else {
-		/* Issue #136 lesson: smooth Quiet Window backoff with 0 slave ONUs */
-		if (g_ctx.idle_ticks < 32U)
-			g_ctx.idle_ticks++;
-		next_ms = (g_ctx.idle_ticks < 5U) ? 2000 :
-			  (g_ctx.idle_ticks < 15U) ? 5000 : 10000;
+		/* Discovery phase: with no ONU ever registered we must keep the
+		 * ~2s Serial_Number_Request sweep cadence (stock scans on a
+		 * ~seconds cadence). Only back off (issue #136 Quiet Window
+		 * smoothing) once an ONU is known, so discovery latency for a
+		 * fresh G1612-C stays bounded instead of degrading 2s->10s. */
+		bool any_present = false;
+		for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+			if (g_ctx.onus[i].present) {
+				any_present = true;
+				break;
+			}
+		}
+		if (!any_present) {
+			g_ctx.idle_ticks = 0;
+			next_ms = 2000;
+		} else {
+			if (g_ctx.idle_ticks < 32U)
+				g_ctx.idle_ticks++;
+			next_ms = (g_ctx.idle_ticks < 5U) ? 2000 :
+				  (g_ctx.idle_ticks < 15U) ? 5000 : 10000;
+		}
 	}
 	fttr_sync_datapath_sysfs(&g_ctx, false);
 	uloop_timeout_set(t, next_ms);
