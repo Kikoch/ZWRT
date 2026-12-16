@@ -237,6 +237,35 @@ int zx201_olt_diag(void)
 	return 0;
 }
 
+/*
+ * Some ZX279201 companion revisions (non-A G7615V2 batch) return a stable
+ * 0xffffffff chip ID even though the SPI/read path is fine. Mirror the
+ * kernel 433 read-path verification with safe read-only probes.
+ */
+static bool zx201_verify_read_path(struct fttr_ctx *ctx, uint32_t first_id)
+{
+	static const uint32_t probe_regs[] = { 0x00000000U, 0x000038U, 0x0600d0U };
+	uint32_t id1 = 0, id2 = 0;
+
+	if (zx201_reg_read(ctx, ZX201_REG_CHIP_ID, &id1) < 0 ||
+	    zx201_reg_read(ctx, ZX201_REG_CHIP_ID, &id2) < 0)
+		return false;
+	if (first_id == id1 && id1 == id2 &&
+	    ((first_id >> 16) == 0x201dU || (first_id & 0xffffU) == 0x201dU))
+		return true;
+
+	for (size_t i = 0; i < sizeof(probe_regs) / sizeof(probe_regs[0]); i++) {
+		uint32_t v1 = 0, v2 = 0;
+
+		if (zx201_reg_read(ctx, probe_regs[i], &v1) < 0 ||
+		    zx201_reg_read(ctx, probe_regs[i], &v2) < 0)
+			continue;
+		if (v1 != 0U && v1 != 0xffffffffU && v1 == v2)
+			return true;
+	}
+	return false;
+}
+
 int zx201_olt_hw_init(struct fttr_ctx *ctx)
 {
 	uint32_t id = 0, link = 0, urx_init = 0, pon_pll = 0;
@@ -254,13 +283,22 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 		return -errno;
 	}
 
-	if (zx201_reg_read(ctx, ZX201_REG_CHIP_ID, &id) < 0 ||
-	    id == 0U || id == 0xffffffffU) {
-		fprintf(stderr, "zte-fttrd: invalid chip_id=0x%08x\n", id);
+	if (zx201_reg_read(ctx, ZX201_REG_CHIP_ID, &id) < 0) {
+		fprintf(stderr, "zte-fttrd: chip_id read failed\n");
 		close(ctx->periph_fd);
 		ctx->periph_fd = -1;
 		return -EIO;
 	}
+	/* Non-A ZX279201 returns a stable 0xffffffff ID. Mirror the kernel's
+	 * read-path verification instead of rejecting valid hardware outright. */
+	if ((id == 0U || id == 0xffffffffU) && !zx201_verify_read_path(ctx, id)) {
+		fprintf(stderr, "zte-fttrd: invalid chip_id=0x%08x (read path not verified)\n", id);
+		close(ctx->periph_fd);
+		ctx->periph_fd = -1;
+		return -EIO;
+	}
+	if (id == 0U || id == 0xffffffffU)
+		fprintf(stderr, "zte-fttrd: chip_id=0x%08x non-standard but read-path verified, proceeding (G7615V2 non-A batch)\n", id);
 	if (zx201_reg_read(ctx, ZX201_REG_INNER_LINK, &link) < 0 || !(link & 1U)) {
 		fprintf(stderr, "zte-fttrd: inner_link=0x%08x not ready (chip_id=0x%08x)\n",
 			link, id);
@@ -341,7 +379,7 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 		0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
 	};
 	static const uint8_t ext_burst[10] = {
-		0x28, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+		0x40, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 	};
 	if (zx201_send_ploamd_checked(ctx, 0xffU, 0x01U, overhead, id) < 0 ||
 	    zx201_send_ploamd_checked(ctx, 0xffU, 0x14U, ext_burst, id) < 0)
@@ -667,9 +705,29 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 	qwin[3] = zx201_make_bwm(0x00ffU, 14214, 19400,
 				 ZX201_BWM_LAST_OF_BURST | ZX201_BWM_RANG_WIN |
 				 ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP);
-	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, 1);
+	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, 16);
 	/* Allow ONU random delay (0..48us) + round-trip + PLOAMu FIFO latch */
 	usleep(20000);
+}
+
+/* EXPERIMENTAL: arm the hardware SN-acquisition engine.
+ * After open_quiet_window() has programmed the Alloc-ID=0xfe discovery grant
+ * into the BWmap and released the BWmap bus, assert dba_cpu_ctrl BIT4=sn_start
+ * so the companion SN-capture FSM actually opens its receiver. Poll dba_chs
+ * BIT2=sn_end with a bounded timeout, then deassert. Without this, the BWmap
+ * grant exists but hardware never captures the ONU's SN_ONU burst. */
+static void zx201_dba_sn_start_acquire(struct fttr_ctx *ctx)
+{
+	uint32_t chs = 0;
+
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000010U); /* sn_start */
+	for (int i = 0; i < 80; i++) {           /* <= ~20ms bounded wait */
+		if (zx201_reg_read(ctx, ZX201_REG_DBA_CHS, &chs) == 0 &&
+		    (chs & (1U << 2)))                /* sn_end */
+			break;
+		usleep(250);
+	}
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000000U); /* deassert */
 }
 
 static void zx201_send_ploamd_repeat(struct fttr_ctx *ctx, uint8_t onu_id,
@@ -888,14 +946,24 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 			0x20, 0x00, 0x00, 0xaa, 0xab, 0x59, 0x83, 0x00, 0x00, 0x00
 		};
 		static const uint8_t ext_burst[10] = {
-			0x28, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+			0x40, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 		};
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x01U, overhead, 3);
 		zx201_send_ploamd_repeat(ctx, 0xffU, 0x14U, ext_burst, 3);
+		/* ITU-T G.984.3 Table 9-1: the broadcast Serial_Number_Request is
+		 * mandatory to drive an ONU from O2 to O3.  The BWmap Quiet Window
+		 * alone only grants upstream time; with no request the ONU never
+		 * replies and plm_crc_ok_cnt/ugtc_ploam_cnt stay at zero. */
+		static const uint8_t sn_request[10] = { 0 };
+		zx201_send_ploamd_repeat(ctx, 0xffU, 0x02U, sn_request, 3);
 		zx201_dba_open_quiet_window(ctx, 0x00feU, true);
+		zx201_dba_sn_start_acquire(ctx); /* EXPERIMENTAL sn_start */
 		if (zx201_drain_ploamu(ctx, &mask_changed))
 			active = true;
-		zx201_dba_rebuild_steady_map(ctx);
+		/* GRANT-HOLD: keep the discovery QW programmed.  With onus=[] the
+		 * old rebuild_steady_map() here overwrote the QW with an empty
+		 * grant before the ONU's 0..48us backoff + round-trip could land.
+		 * The steady map is restored by the O4/O5 paths after a response. */
 	}
 
 	/* 5. Monitor verified upstream PLOAM CRC-OK counter (0x030234) */
