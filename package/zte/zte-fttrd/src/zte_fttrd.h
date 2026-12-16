@@ -186,6 +186,12 @@ struct fttr_ctx {
 	struct ux3326_ctx bosa;
 	struct fttr_onu onus[FTTR_MAX_ONUS];
 	uint16_t omci_tid_seq;
+
+	/* GPON discovery state machine (Serial_Number_Request cycle) */
+	int64_t discover_last_mono;	/* last Serial_Number_Request broadcast */
+	uint32_t discover_ploamu_baseline; /* PLOAMU_OK count at last check */
+	uint32_t discover_responses;	/* # PLOAMu responses observed since start */
+	uint8_t discover_pending_id;	/* ONU-ID awaiting Assign_ONU-ID (0=none) */
 };
 
 /* ux3326.c */
