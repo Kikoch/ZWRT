@@ -181,6 +181,7 @@ struct fttr_ctx {
 	bool last_hairpin;
 	uint32_t idle_ticks;
 	uint32_t poll_tick;
+	uint32_t last_ploam_ok_cnt; /* last 0x030234 value, for keepalive liveness */
 	bool dba_active;
 	struct fttr_cfg cfg;
 	struct ux3326_ctx bosa;

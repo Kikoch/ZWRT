@@ -968,10 +968,21 @@ bool zx201_olt_poll_ploam_and_ranging(struct fttr_ctx *ctx)
 		 * The steady map is restored by the O4/O5 paths after a response. */
 	}
 
-	/* 5. Monitor verified upstream PLOAM CRC-OK counter (0x030234) */
-	if (zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &ploam_cnt) == 0 &&
-	    (ploam_cnt & 0xffffU) > 0)
-		active = true;
+	/* 5. Monitor verified upstream PLOAM CRC-OK counter (0x030234).
+	 * A rising counter means at least one ONU is still emitting upstream
+	 * bursts. The FIFO onu_id field is unreliable for per-ONU keepalive, so
+	 * treat any counter growth as global liveness and refresh the online ONUs
+	 * here; the 30s stale timeout remains a real offline backstop. */
+	if (zx201_reg_read(ctx, ZX201_REG_PLOAMU_OK, &ploam_cnt) == 0) {
+		if ((ploam_cnt & 0xffffU) > 0)
+			active = true;
+		if (ploam_cnt != ctx->last_ploam_ok_cnt) {
+			ctx->last_ploam_ok_cnt = ploam_cnt;
+			for (int i = 0; i < FTTR_MAX_ONUS; i++)
+				if (ctx->onus[i].present && ctx->onus[i].online)
+					ctx->onus[i].last_seen_mono = mono_now;
+		}
+	}
 
 	/* 6. Age out silent ONUs using monotonic clock & sample live burst RSSI */
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
