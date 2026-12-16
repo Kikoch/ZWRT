@@ -341,14 +341,16 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	    zx201_write_checked(ctx, ZX201_REG_ETH_CFG_TPID, 0x07020000U, id, "eth_cfg_tpid") < 0)
 		goto fail_wedge;
 
-	/* Verified GPON upstream delimiter (0x030223 delcfg, preserve 0x0f header),
-	 * GURX timing/bit-order/window/BCDR reset (rxcfg BIT7=1, ponrst=0x90228300
-	 * without LA_RST pulse that kills bursts), and greg_rogue_cfg0=0 so
-	 * sd_test_en (BIT31) does not hijack OPT_SD during GPON registration.
+	/* GPON upstream burst reception, aligned with the stock G7615V2 values:
+	 *   delcfg 0x2fab5983 keeps dowcfg[28:30]=2 (upstream delimiter window);
+	 *   trdis  0x00000002 avoids the experimental high-bit disable mask.
+	 * With delcfg dowcfg=0 and trdis=0x1a000000 the GURX sees no delimiter:
+	 * plm_crc_ok_cnt/no_message_cnt stay at zero and the ONU never leaves O2/O3.
+	 * greg_rogue_cfg0=0 keeps sd_test_en (BIT31) from hijacking OPT_SD.
 	 */
-	if (zx201_write_checked(ctx, 0x030220U, 0x1a000000U, id, "trdis") < 0 ||
+	if (zx201_write_checked(ctx, 0x030220U, 0x00000002U, id, "trdis") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_RXCFG, 0x000010eeU, id, "rxcfg") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, 0x0fab5983U, id, "delcfg") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, 0x2fab5983U, id, "delcfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_WIN_CFG, 0x2f29ffffU, id, "wincfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_PONRST, 0x90228300U, id, "ponrst") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_ROGUE_CFG0, 0x00000000U, id, "rogue_cfg0") < 0)
