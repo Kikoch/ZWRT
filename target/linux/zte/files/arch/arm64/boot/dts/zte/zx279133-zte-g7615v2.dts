@@ -64,11 +64,23 @@
 /dts-v1/;
 
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
 #include "zx279133-xgpon-onu.dtsi"
 
 / {
 	model = "ZTE ZXHN G7615V2";
 	compatible = "zte,g7615v2", "zte,zxhn-g7615v2", "zte,zx279133";
+
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
 
 	aliases {
 		led-boot = &led_power;
@@ -83,7 +95,7 @@
 		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
-			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
@@ -104,7 +116,7 @@
 		led-wlan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
-			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy0tpt";
 			default-state = "off";
 		};
@@ -179,6 +191,23 @@
 		};
 	};
 
+	/*
+	 * Downstream FTTR mini-OLT UX3326 BoB management bus on p0-8 (gpio0.9
+	 * SCL) / p0-9 (gpio0.10 SDA), matching OEM i2c1_setup for UX3326.ko.
+	 * The node name deliberately omits "pon" so zte_find_pon_i2c_bus()
+	 * never confuses UX3326 with GN28L96/GN28L97 on &pon_i2c.
+	 */
+	fttr_i2c: i2c-fttr-bob {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio0 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio0 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fttr_i2c_pins>;
+	};
+
 	soc {
 		/*
 		 * Fallback hardware metadata for zte-pon-tools (vid=77 / 0x4d).
@@ -200,6 +229,11 @@
  */
 &pinctrl {
 	zte,pad-cfg = <0x6c 0x228a2890>;
+
+	fttr_i2c_pins: fttr-i2c-pins {
+		pins = "p0-8", "p0-9";
+		function = "gpio";
+	};
 };
 
 &usb2 {
@@ -224,6 +258,11 @@
 		spi-cpha;
 		zte,split-write;
 		zte,frame-gap-us = <12>;
+		zte,miniolt-enable;
+		zte,fttr-i2c = <&fttr_i2c>;
+		ux3326-reset-gpios = <&zx279201 6 GPIO_ACTIVE_LOW>;
+		gpio-controller;
+		#gpio-cells = <2>;
 		phy-handle = <&rtl8221b>;
 
 		ports {
@@ -256,6 +295,14 @@
 			};
 		};
 	};
+};
+
+/*
+ * CPU DVFS uses only PWM0 (p0-13) on this board; release p0-9 so the
+ * downstream FTTR UX3326 BoB bus can drive it as i2c SDA.
+ */
+&pwm_pins {
+	pins = "p0-13";
 };
 
 &mdio0 {
@@ -303,6 +350,8 @@
 	label = "eth0";
 	zte,companion-port;
 	zte,companion-lan = <&zx201_lan>;
+	zte,companion-miniolt;
+	zte,companion-fttr;
 	phy-mode = "10gbase-r";
 
 	fixed-link {
