@@ -651,8 +651,19 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 	/* Factory Sub_GponRangingWndBuild (xpondrvARM32.bin @ 0x20cb5c + 0x26f3c8) 4-entry QW:
 	 * Entry 0 (Frame 0):   0x850ff000 (FIRST|RANG_WIN|END_OF_FRM, 30..19439)
 	 * Entry 1 (Frame 1a):  0x040ff000 (RANG_WIN, 0..14200)
-	 * Entry 2 (Frame 1b):  SN_Request / Ranging_Request (14201..14213)
-	 * Entry 3 (Frame 1c):  0x470ff000 (LAST|RANG_WIN|END_OF_FRM|END_OF_MAP, 14214..19400)
+	 * Entry 2 (Frame 1b):  SN_Request / Ranging_Request (14201..14464)
+	 * Entry 3 (Frame 1c):  0x470ff000 (LAST|RANG_WIN|END_OF_FRM|END_OF_MAP, 14465..19400)
+	 *
+	 * The factory pair (14201..14213) is only 12 GTC bytes: the pointers are
+	 * byte offsets inside the 19440-byte GTC frame (entry 0 stops at 19439),
+	 * so 12 B is ~77 ns. That is shorter than the physical overhead of one
+	 * GPON upstream burst alone (preamble + delimiter 32..44 B, 10 B PLOAM
+	 * payload, guard band, plus TIA turn-on and burst-mode CDR lock), so the
+	 * receiver gate closed before the CDR could lock: the discovery burst was
+	 * never detected (miniolt_gpon_counters: burst_sop=0, ploam_crc_ok/err=0),
+	 * the daemon could not decode the serial number, never sent Assign_ONU_ID,
+	 * and the ONU timed out in O3 and fell back to O2 (the observed O2<->O3
+	 * flap). Widen to 256 B (~1.65 us) and keep entry 3 contiguous.
 	 */
 	struct zx201_bwm_entry qwin[4];
 	uint32_t f_grant = ZX201_BWM_FIRST_OF_BURST | ZX201_BWM_LAST_OF_BURST |
@@ -663,8 +674,8 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 				 ZX201_BWM_FIRST_OF_BURST | ZX201_BWM_RANG_WIN |
 				 ZX201_BWM_END_OF_FRM);
 	qwin[1] = zx201_make_bwm(0x00ffU, 0, 14200, ZX201_BWM_RANG_WIN);
-	qwin[2] = zx201_make_bwm(alloc_id, 14201, 14213, f_grant);
-	qwin[3] = zx201_make_bwm(0x00ffU, 14214, 19400,
+	qwin[2] = zx201_make_bwm(alloc_id, 14201, 14464, f_grant);
+	qwin[3] = zx201_make_bwm(0x00ffU, 14465, 19400,
 				 ZX201_BWM_LAST_OF_BURST | ZX201_BWM_RANG_WIN |
 				 ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP);
 	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, 1);
