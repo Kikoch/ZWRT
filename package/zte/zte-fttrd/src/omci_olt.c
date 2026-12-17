@@ -5,6 +5,7 @@
 #include <linux/if_packet.h>
 #include <net/if.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -189,22 +190,56 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 		 */
 		if ((size_t)n < sizeof(f))
 			continue;
-		if (ntohs(f.tpid_be) != 0x0701U || ntohs(f.etype_be) != 0x88b5U ||
-		    f.dev_id != 0x0aU || ntohl(f.trailer_len_be) != 0x00000028U)
-			continue;
-		if (omci_crc32_mpeg2((const uint8_t *)&f.tc_id_be, 44) !=
-		    ntohl(f.crc32_be))
-			continue;
 
 		uint16_t gem = ntohs(f.gem_be);
-		if (gem >= FTTR_MAX_ONUS || !ctx->onus[gem].present)
+		uint16_t tpid = ntohs(f.tpid_be);
+		uint16_t etype = ntohs(f.etype_be);
+		uint32_t trailer = ntohl(f.trailer_len_be);
+		uint32_t crc_calc = omci_crc32_mpeg2((const uint8_t *)&f.tc_id_be, 44);
+		uint32_t crc_rx = ntohl(f.crc32_be);
+		uint8_t action = f.msg_type & 0x1fU;
+		uint16_t me_class = ntohs(f.me_class_be);
+
+		int dbg = (getenv("ZTE_OMCI_DEBUG") != NULL);
+		if (dbg)
+			fprintf(stderr,
+				"OMCI_RX n=%zd tpid=%04x gem=%04x etype=%04x dev=%02x "
+				"trailer=%08x msg=%02x act=%u class=%u inst=%04x "
+				"crc_calc=%08x crc_rx=%08x crc_ok=%d\n",
+				n, tpid, gem, etype, f.dev_id, trailer, f.msg_type, action,
+				me_class, ntohs(f.me_inst_be), crc_calc, crc_rx,
+				crc_calc == crc_rx);
+
+		if (tpid != 0x0701U || etype != 0x88b5U ||
+		    f.dev_id != 0x0aU || trailer != 0x00000028U)
+			continue;
+		if (crc_calc != crc_rx)
 			continue;
 
-		struct fttr_onu *o = &ctx->onus[gem];
+		/* Resolve ONU by OMCI/data GEM port, not by treating gem as onu_id.
+		 * Upstream ONC responses use the OMCC GEM port (0x3ff/0xfff/vendor),
+		 * which is unrelated to onu_id; the old index check dropped all of them.
+		 */
+		struct fttr_onu *o = NULL;
+		for (int i = 0; i < FTTR_MAX_ONUS; i++) {
+			if (ctx->onus[i].present &&
+			    (ctx->onus[i].omci_gem == gem || ctx->onus[i].data_gem == gem)) {
+				o = &ctx->onus[i];
+				break;
+			}
+		}
+		if (!o && gem < FTTR_MAX_ONUS && ctx->onus[gem].present)
+			o = &ctx->onus[gem];   /* legacy: gem==onu_id */
+		if (!o) {
+			if (dbg)
+				fprintf(stderr, "OMCI_RX DROP no-onu-for-gem=%u\n", gem);
+			continue;
+		}
 		o->last_seen_mono = mono_now;
 		ctx->idle_ticks = 0;
-		uint16_t me_class = ntohs(f.me_class_be);
-		uint8_t action = f.msg_type & 0x1fU;
+		if (dbg)
+			fprintf(stderr, "OMCI_RX ACCEPT onu=%u gem=%u act=%u class=%u\n",
+				o->onu_id, gem, action, me_class);
 
 		if (action == 9U && me_class == 257U && f.content[0] == 0) {
 			/* Parse clean ASCII EquipmentID (zero XSS / control chars) */
