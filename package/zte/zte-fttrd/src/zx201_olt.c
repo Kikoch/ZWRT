@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -443,22 +444,19 @@ int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on)
 	return 0;
 }
 
-static void format_gpon_sn(const uint8_t raw[8], char out[17])
+/* GPON SN vendor ID (bytes 0-3) is a 4-char uppercase ASCII code per
+ * ITU-T G.984.3. Raw PLOAMu noise misdecoded as SN has non-ASCII vendor
+ * bytes; reject it here instead of registering a phantom ONU (#ghost-onu). */
+static bool format_gpon_sn(const uint8_t raw[8], char out[17])
 {
-	bool ascii_vendor = true;
-
 	for (int i = 0; i < 4; i++) {
 		if (raw[i] < 'A' || raw[i] > 'Z')
-			ascii_vendor = false;
+			return false;
 	}
-	if (ascii_vendor)
-		snprintf(out, 17, "%c%c%c%c%02X%02X%02X%02X",
-			 raw[0], raw[1], raw[2], raw[3],
-			 raw[4], raw[5], raw[6], raw[7]);
-	else
-		snprintf(out, 17, "%02X%02X%02X%02X%02X%02X%02X%02X",
-			 raw[0], raw[1], raw[2], raw[3],
-			 raw[4], raw[5], raw[6], raw[7]);
+	snprintf(out, 17, "%c%c%c%c%02X%02X%02X%02X",
+		 raw[0], raw[1], raw[2], raw[3],
+		 raw[4], raw[5], raw[6], raw[7]);
+	return true;
 }
 
 static struct fttr_onu *alloc_or_find_onu(struct fttr_ctx *ctx, const char *sn,
@@ -820,10 +818,28 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed)
 		bool is_sn = (info3 & (1U << 10)) != 0;
 		bool is_rg = (info3 & (1U << 8)) != 0;
 
+		if (getenv("ZTE_PLOAMU_DEBUG")) {
+			fprintf(stderr,
+				"PLOAMU_TRACE mid=%02X id=%u i3=%08X i4=%08X "
+				"d0=%02X%02X%02X%02X d1=%02X%02X%02X%02X "
+				"d2=%02X%02X sn=%c is_sn=%d is_rg=%d\n",
+				msg_id, onu_id, info3, info4,
+				data[0], data[1], data[2], data[3],
+				data[4], data[5], data[6], data[7],
+				data[8], data[9],
+				(data[0]>='A'&&data[0]<='Z')?data[0]:'.',
+				(int)is_sn, (int)is_rg);
+		}
+
 		if (msg_id == 0x01U && is_sn) {
 			/* O2/O3: Serial_Number_ONU received during SN_Request Quiet Window */
 			char sn_str[17];
-			format_gpon_sn(data, sn_str);
+			if (!format_gpon_sn(data, sn_str)) {
+				if (getenv("ZTE_PLOAMU_DEBUG"))
+					fprintf(stderr, "PLOAMU_DROP bad-vendor SN raw=%02X%02X%02X%02X\n",
+						data[0], data[1], data[2], data[3]);
+				continue;
+			}
 			struct fttr_onu *o = alloc_or_find_onu(ctx, sn_str, data);
 			if (!o || o->blocked || (!ctx->cfg.auto_auth && !o->whitelisted))
 				continue;
