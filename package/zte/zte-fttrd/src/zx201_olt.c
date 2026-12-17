@@ -1,13 +1,61 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <dirent.h>
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
 #include "zte_fttrd.h"
+
+/*
+ * G7615V2 opts in to an alternate GPON SerDes trim and upstream-burst
+ * delimiter window with the DT boolean "zte,pon-serdes-profile-v2" on the
+ * zx279201 node. The kernel 433 patch uses the same property to select the
+ * SerDes profile. Look it up by name under /proc/device-tree so we do not
+ * hardcode a board name or a DTS path prefix in user space.
+ */
+static bool zx201_dt_find_v2_property(const char *dir, int depth)
+{
+	struct dirent *de;
+	DIR *d;
+
+	if (depth > 6)
+		return false;
+	d = opendir(dir);
+	if (!d)
+		return false;
+	while ((de = readdir(d)) != NULL) {
+		char path[1024];
+		int n;
+
+		if (de->d_name[0] == '.')
+			continue;
+		if (strcmp(de->d_name, "zte,pon-serdes-profile-v2") == 0) {
+			closedir(d);
+			return true;
+		}
+		n = snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+		if (n < 0 || n >= (int)sizeof(path))
+			continue;
+		if (de->d_type == DT_DIR || de->d_type == DT_UNKNOWN) {
+			if (zx201_dt_find_v2_property(path, depth + 1)) {
+				closedir(d);
+				return true;
+			}
+		}
+	}
+	closedir(d);
+	return false;
+}
+
+static bool zx201_dt_v2_profile(void)
+{
+	return zx201_dt_find_v2_property("/proc/device-tree", 0);
+}
 
 struct zx201_kreq {
 	uint8_t bus;
@@ -370,14 +418,23 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	    zx201_write_checked(ctx, ZX201_REG_ETH_CFG_TPID, 0x07020000U, id, "eth_cfg_tpid") < 0)
 		goto fail_wedge;
 
-	/* Verified GPON upstream delimiter (0x030223 delcfg, preserve 0x0f header),
-	 * GURX timing/bit-order/window/BCDR reset (rxcfg BIT7=1, ponrst=0x90228300
-	 * without LA_RST pulse that kills bursts), and greg_rogue_cfg0=0 so
-	 * sd_test_en (BIT31) does not hijack OPT_SD during GPON registration.
+	/* GPON upstream delimiter / GURX timing and BCDR reset. The delimiter
+	 * window (delcfg dowcfg[28:30]) and trdis receive mask differ between
+	 * boards: stock G7615V2 needs dowcfg=2 (0x2fab5983) and trdis=0x2 to
+	 * see any upstream burst, while other boards (G7615AV5, chip 0x201d)
+	 * receive fine with the base values. Select by the same DT property
+	 * the kernel uses for the SerDes profile so both paths stay in sync.
+	 * greg_rogue_cfg0=0 keeps sd_test_en (BIT31) from hijacking OPT_SD.
 	 */
-	if (zx201_write_checked(ctx, 0x030220U, 0x1a000000U, id, "trdis") < 0 ||
+	bool v2_profile = zx201_dt_v2_profile();
+	uint32_t trdis_val = v2_profile ? 0x00000002U : 0x1a000000U;
+	uint32_t delcfg_val = v2_profile ? 0x2fab5983U : 0x0fab5983U;
+
+	fprintf(stderr, "zte-fttrd: GPON profile: %s (trdis=0x%08x delcfg=0x%08x)\n",
+		v2_profile ? "G7615V2" : "default", trdis_val, delcfg_val);
+	if (zx201_write_checked(ctx, 0x030220U, trdis_val, id, "trdis") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_RXCFG, 0x000010eeU, id, "rxcfg") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, 0x0fab5983U, id, "delcfg") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_URX_DEL_CFG0, delcfg_val, id, "delcfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_WIN_CFG, 0x2f29ffffU, id, "wincfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_URX_PONRST, 0x90228300U, id, "ponrst") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_ROGUE_CFG0, 0x00000000U, id, "rogue_cfg0") < 0)
@@ -804,6 +861,19 @@ static int zx201_pop_ploamu(struct fttr_ctx *ctx, uint8_t *onu_id,
 	data[7] = (uint8_t)((d2 >> 16) & 0xffU);
 	data[8] = (uint8_t)((d2 >> 8) & 0xffU);
 	data[9] = (uint8_t)(d2 & 0xffU);
+	/* Trace CRC-OK PLOAMu frames so keepalive onu_id decoding can be
+	 * validated against real FIFO layout. Gated by a static toggle to keep
+	 * the steady-state log quiet; enable via PLAM_DEBUG env at startup. */
+	{
+		static int trace_ploamu = -1;
+		if (trace_ploamu < 0)
+			trace_ploamu = getenv("ZTE_PLOAMU_DEBUG") ? 1 : 0;
+		if (trace_ploamu)
+			fprintf(stderr,
+				"zte-fttrd: PLOAMu d0=%08x d1=%08x d2=%08x i3=%08x i4=%08x -> onu=%u msg=0x%02x\n",
+				d0, d1, d2, i3, i4, *onu_id, *msg_id);
+	}
+
 	*info3 = i3;
 	*info4 = i4;
 	return 1;
