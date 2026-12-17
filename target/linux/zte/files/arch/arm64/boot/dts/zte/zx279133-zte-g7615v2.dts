@@ -234,6 +234,10 @@
 		spi-cpha;
 		zte,split-write;
 		zte,frame-gap-us = <12>;
+		/* Stock G7615V2 GN28 SerDes/CDR trim + upstream-burst delimiter
+		 * window differ from the shared G7615AV5 (chip 0x201d) profile.
+		 * Opt in to the V2 override table in 433-mfd-zx279201.patch. */
+		zte,pon-serdes-profile-v2;
 		phy-handle = <&rtl8221b>;
 
 		ports {

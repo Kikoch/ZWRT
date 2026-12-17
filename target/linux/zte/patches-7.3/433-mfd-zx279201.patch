@@ -76,7 +76,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +obj-$(CONFIG_MFD_ZX279201)		+= zx279201.o
 --- /dev/null
 +++ b/drivers/mfd/zx279201.c
-@@ -0,0 +1,1208 @@
+@@ -0,0 +1,1236 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (C) 2026 Enceka <enceka@yeah.net> */
 +#include <linux/bitfield.h>
@@ -422,6 +422,23 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +	{ 0x06012c, 0x240f0217 }, { 0x060130, 0x00000128 },
 +};
 +
++/* G7615V2 (non-A BOM) ships a different GN28 SerDes/CDR trim than the
++ * G7615AV5 profile above. Boards opt in via the DT boolean property
++ * "zte,pon-serdes-profile-v2"; the base table stays the default, so
++ * G7615AV5 / G7715V5 (chip 0x201d) are not affected. Values were read
++ * from the running registers of a known-good stock-O5 G7615V2 unit.
++ */
++static const struct reg_sequence zx201_pon_gpon_profile_v2[] = {
++	{ ZX201_PON_CTRL, 0x00000100 },
++	{ 0x060010, 0x00000048 }, { 0x060034, 0x0d99e000 },
++	{ 0x060038, 0x00000008 }, { 0x06003c, 0x00ff0000 },
++	{ 0x060040, 0x05a8d100 }, { 0x060048, 0x0704eb2a },
++	{ 0x06004c, 0x62002200 }, { 0x060050, 0x34000003 },
++	{ 0x060094, 0x00000100 }, { 0x06009c, 0xf0f0f000 },
++	{ 0x0600a0, 0xf0f0f0f0 }, { 0x0600a4, 0x07f0f0f0 },
++	{ 0x0600bc, 0x00010000 }, { 0x0600c0, 0x00b0e848 },
++};
++
 +/* The CPU-facing 10GBASE-R UNI profile occupies consecutive APB words. */
 +static const u32 zx201_uni_10g_profile[] = {
 +	0xe0000004, 0x50a840a3, 0x013e8687, 0x0210c073,
@@ -685,6 +702,17 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +				     ARRAY_SIZE(zx201_pon_gpon_profile));
 +	if (ret)
 +		return ret;
++	/* G7615V2 opts in to an alternate SerDes/CDR trim by overriding only
++	 * the differing words on top of the common base profile. All other
++	 * boards (G7615AV5 / G7715V5, chip 0x201d) keep the base values and
++	 * never execute this override path. */
++	if (dev && of_property_read_bool(dev->of_node,
++					 "zte,pon-serdes-profile-v2")) {
++		ret = regmap_multi_reg_write(map, zx201_pon_gpon_profile_v2,
++					     ARRAY_SIZE(zx201_pon_gpon_profile_v2));
++		if (ret)
++			return ret;
++	}
 +	ret = regmap_set_bits(map, ZX201_PON_CTRL, ZX201_PON_ENABLE);
 +	if (!ret)
 +		ret = regmap_read_poll_timeout(map, ZX201_PON_PLL_STATUS, status,
