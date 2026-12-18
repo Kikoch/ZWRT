@@ -10,6 +10,10 @@
 
 #include "zte_fttrd.h"
 
+/* r23 (fxfall/ZWRT#304): factory BWmap/DBA constants */
+#define FTTR_BURST_GAP		0x90U	/* between two ONUs' bursts; must hold guard+preamble+delimiter (~42B) */
+#define FTTR_QWIN_CYCLES	4U	/* quiet windows played per discovery, 250us each */
+
 struct zx201_kreq {
 	uint8_t bus;
 	uint8_t mode;
@@ -117,6 +121,9 @@ static int zx201_write_checked(struct fttr_ctx *ctx, uint32_t reg, uint32_t val,
 
 static int zx201_set_tcont_entry(struct fttr_ctx *ctx, uint16_t alloc_id,
 				 uint8_t onu_id, bool enable);
+static int zx201_dba_init_maps(struct fttr_ctx *ctx, uint32_t id);
+static int zx201_dba_wait_reg(struct fttr_ctx *ctx, uint32_t reg, uint32_t mask,
+			      uint32_t want);
 
 static int zx201_send_ploamd_checked(struct fttr_ctx *ctx, uint8_t onu_id,
 				     uint8_t msg_id, const uint8_t payload[10],
@@ -364,12 +371,22 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 	if (zx201_write_checked(ctx, ZX201_REG_RSMCON_0, 0x00000011U, id, "rsmcon_0") < 0)
 		goto fail_wedge;
 
-	/* Initialize TDMDBA cycle counters & start periodical DBA clock (Drv_G_DbaClockStart) */
-	if (zx201_write_checked(ctx, ZX201_REG_DBA_CYCMAPA_G, 0x00000001U, id, "dba_cycmapa_g") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_DBA_CYCMAPB_G, 0x00000001U, id, "dba_cycmapb_g") < 0 ||
+	/* fxfall/ZWRT#304: mopc_en is off by default. While off, the chip counts
+	 * upstream OMCI/Ethernet packets but sends none to the SoC (device readback
+	 * 0x040313=0), which explains ugtc burst counts rising with mini-olt RX=0.
+	 */
+	if (zx201_write_checked(ctx, ZX201_REG_MOPC_EN, 1U, id, "mopc_en") < 0)
+		goto fail_wedge;
+
+	/* r23 (#304): this daemon writes the bandwidth map itself, so the factory
+	 * DbaClockDisable() applies: while the hardware DBA clock runs the chip keeps
+	 * replacing the steady map with its own empty one. Device readback before this
+	 * change: dba_tmctrl=0x00020001, cyccon=16 in BOTH banks -> a stale quiet
+	 * window replays for ever next to the steady map (burst CRC errors).
+	 */
+	if (zx201_dba_init_maps(ctx, id) < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_DBA_PLOAM_CTRL, 0x00000011U, id, "dba_ploam_ctrl") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00020000U, id, "dba_tmctrl_rst") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00020001U, id, "dba_tmctrl_en") < 0)
+	    zx201_write_checked(ctx, ZX201_REG_DBA_TMCTRL, 0x00020000U, id, "dba_tmctrl_off") < 0)
 		goto fail_wedge;
 
 	/* Broadcast ITU-T G.984.3 Upstream_Overhead (0x01) + Extended_Burst_Length (0x14):
@@ -579,53 +596,119 @@ static struct zx201_bwm_entry zx201_make_bwm(uint16_t alloc_id, uint16_t start,
 	return e;
 }
 
+/* r23 (#304): poll until (reg & mask) == want; -ETIMEDOUT on timeout */
+static int zx201_dba_wait_reg(struct fttr_ctx *ctx, uint32_t reg, uint32_t mask,
+			      uint32_t want)
+{
+	uint32_t v = 0;
+
+	for (int i = 0; i < 200; i++) {
+		if (zx201_reg_read(ctx, reg, &v) == 0 && (v & mask) == want)
+			return 0;
+		usleep(100);
+	}
+	return -ETIMEDOUT;
+}
+
+/*
+ * r23 (#304) Factory BwMapInitToHW(): idle map in both banks, both played
+ * without a count (cyccon=0). Two banks with a non-zero count alternate for
+ * ever, which is how a stale quiet window survived next to the steady map.
+ *
+ * Best effort on purpose: some of these registers are banked/partly write-only
+ * on this board, and a readback mismatch must not wedge the daemon (fail_wedge
+ * would leave the laser off). Values are logged so a failed A/B stays readable.
+ */
+static int zx201_dba_init_maps(struct fttr_ctx *ctx, uint32_t id)
+{
+	const struct zx201_bwm_entry idle =
+		zx201_make_bwm(0x0fffU, 0, 0,
+			       ZX201_BWM_EMPTY_ACCESS | ZX201_BWM_END_OF_FRM |
+			       ZX201_BWM_END_OF_MAP);
+	uint32_t rb = 0;
+
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000001U);	/* force_bwm */
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CBAC, 0x00000000U);		/* cbae=0 */
+	for (uint32_t bank = 0; bank < 2; bank++) {
+		if (zx201_ind_write2(ctx, ZX201_REG_DBA_BWMCMD, ZX201_REG_DBA_BWMST,
+				     ZX201_REG_DBA_BWMDAT0, ZX201_REG_DBA_BWMDAT1,
+				     bank, 0, idle.hi, idle.lo) < 0)
+			fprintf(stderr, "zte-fttrd: dba init: bank %u write failed\n", bank);
+	}
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CYCMAPA_G, 0U);
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CYCMAPB_G, 0U);
+	(void)zx201_dba_wait_reg(ctx, ZX201_REG_DBA_CBAC, 1U << 16, 1U << 16);
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CBAC, 0x00010001U);		/* cbardy+cbae */
+	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0U);
+	if (zx201_reg_read(ctx, ZX201_REG_DBA_CYCMAPA_G, &rb) < 0)
+		rb = 0xdeadbeefU;
+	fprintf(stderr, "zte-fttrd: dba init maps done (id=%u cycmapa_g=0x%08x)\n", id, rb);
+	return 0;
+}
+
+/*
+ * r23 (#304): commit a map into the passive bank.
+ *   - cyccon=0 keeps the map until the CPU switches away (factory steady map);
+ *     a count is only used by the discovery quiet window.
+ *   - the previous switch must be done (swovr=0) and the active bank must not be
+ *     in the middle of a counted run, otherwise the write races the engine.
+ */
 static int zx201_dba_commit_bwmap(struct fttr_ctx *ctx,
 				  const struct zx201_bwm_entry *entries,
 				  int count, uint16_t cycles)
 {
-	uint32_t cbas = 0, chs = 0;
+	uint32_t cbas = 0;
+	int rc = -EBUSY;
 
 	if (count <= 0)
 		return -EINVAL;
 
 	/* Take CPU ownership of GPON TDMDBA BWmap (tdmdba_bwm_req: 0x030aca BIT1=req_bwm) */
 	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000002U);
-	for (int i = 0; i < 50; i++) {
-		if (zx201_reg_read(ctx, ZX201_REG_DBA_CHS, &chs) == 0 && (chs & 1U))
-			break;
-		usleep(100);
+	if (zx201_dba_wait_reg(ctx, ZX201_REG_DBA_CHS, 1U, 1U) < 0) {
+		fprintf(stderr, "zte-fttrd: BWmap commit: tbl_ack timeout\n");
+		goto release;
 	}
-	if (!(chs & 1U)) {
-		(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000003U);
-		usleep(100);
-	}
+
+	/* Factory Sub_WriteBwMap: previous switch finished (dba_cbac BIT8 swovr=0) */
+	if (zx201_dba_wait_reg(ctx, ZX201_REG_DBA_CBAC, 1U << 8, 0U) < 0)
+		fprintf(stderr, "zte-fttrd: BWmap commit: swovr still set, writing anyway\n");
 
 	/* Read active map (0=mapA active -> write mapB 0x01; 1=mapB active -> write mapA 0x00) */
-	(void)zx201_reg_read(ctx, ZX201_REG_DBA_CBAS, &cbas);
+	if (zx201_reg_read(ctx, ZX201_REG_DBA_CBAS, &cbas) < 0)
+		goto release;
 	bool act_b = (cbas & (1U << 16)) != 0;
 	uint32_t target_mem = act_b ? 0x00U : 0x01U;
+	uint32_t act_cyc = act_b ? ZX201_REG_DBA_CYCMAPB_G : ZX201_REG_DBA_CYCMAPA_G;
 	uint32_t cyc_reg = act_b ? ZX201_REG_DBA_CYCMAPA_G : ZX201_REG_DBA_CYCMAPB_G;
 
+	/* ... and the active bank must not be mid-run (cycctr=[27:16]) */
+	if (zx201_dba_wait_reg(ctx, act_cyc, 0x0fff0000U, 0U) < 0)
+		fprintf(stderr, "zte-fttrd: BWmap commit: active cyccon running, writing anyway\n");
+
 	for (int i = 0; i < count; i++) {
-		int rc = zx201_ind_write2(ctx, ZX201_REG_DBA_BWMCMD,
-					  ZX201_REG_DBA_BWMST,
-					  ZX201_REG_DBA_BWMDAT0,
-					  ZX201_REG_DBA_BWMDAT1,
-					  target_mem, (uint32_t)i,
-					  entries[i].hi, entries[i].lo);
-		if (rc < 0) {
-			(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000000U);
-			return rc;
-		}
+		rc = zx201_ind_write2(ctx, ZX201_REG_DBA_BWMCMD,
+				      ZX201_REG_DBA_BWMST,
+				      ZX201_REG_DBA_BWMDAT0,
+				      ZX201_REG_DBA_BWMDAT1,
+				      target_mem, (uint32_t)i,
+				      entries[i].hi, entries[i].lo);
+		if (rc < 0)
+			goto release;
 	}
 
-	(void)zx201_reg_write(ctx, cyc_reg, (uint32_t)(cycles ? cycles : 1U));
+	(void)zx201_reg_write(ctx, cyc_reg, (uint32_t)cycles);
 	/* dba_cbac (0x030a44): BIT8=swovr (atomic map switch), BIT0=cbae (enable) */
 	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CBAC, 0x00010101U);
+	ctx->dba_active = true;
+	rc = 0;
+
+release:
 	/* Release BWmap bus back to hardware DTX (tdmdba_bwm_opt_done: 0x030aca=0) */
 	(void)zx201_reg_write(ctx, ZX201_REG_DBA_CPU_CTRL, 0x00000000U);
-	ctx->dba_active = true;
-	return 0;
+	if (rc < 0)
+		fprintf(stderr, "zte-fttrd: BWmap commit failed (%d)\n", rc);
+	return rc;
 }
 
 static void zx201_dba_rebuild_steady_map(struct fttr_ctx *ctx)
@@ -640,47 +723,43 @@ static void zx201_dba_rebuild_steady_map(struct fttr_ctx *ctx)
 	}
 
 	if (n_on == 0) {
-		/* Idle empty map so no spurious upstream grants occur */
+		/* Idle empty map so no spurious upstream grants occur.
+		 * cyccon=0: stays until the CPU switches away (r23).
+		 */
 		map[0] = zx201_make_bwm(0x0fffU, 0, 0,
 					ZX201_BWM_EMPTY_ACCESS |
 					ZX201_BWM_END_OF_FRM |
 					ZX201_BWM_END_OF_MAP);
-		(void)zx201_dba_commit_bwmap(ctx, map, 1, 1);
+		(void)zx201_dba_commit_bwmap(ctx, map, 1, 0);
 		return;
 	}
 
-	/* Divide 19440-byte GPON 125us upstream frame across all online ONUs:
-	 * Per ONU: 1) OMCI+PLOAM grant (alloc_id=onu_id, 256B)
-	 *          2) Data T-CONT grant (alloc_id=0x100+onu_id, equal share of remainder)
+	/* r23 (#304): split the 19440-byte upstream frame evenly; each ONU sends
+	 * ONE burst holding two adjacent allocations - OMCI+PLOAM (alloc_id=onu_id)
+	 * and data (alloc_id=0x100+onu_id). As two separate bursts the second one
+	 * needs its own preamble+delimiter (~42B) ahead of its StartTime, which the
+	 * old 24-byte guard did not provide: burst 2's preamble fell inside burst 1
+	 * -> PLOAMu/burst CRC errors on every frame.
 	 */
-	const uint16_t guard = 24;
 	const uint16_t omci_len = 256;
-	uint16_t cursor = 64;
-	uint16_t per_onu_budget = (uint16_t)((19300U - cursor) / (uint32_t)n_on);
-	uint16_t data_len = (per_onu_budget > (omci_len + guard * 2 + 64)) ?
-			    (uint16_t)(per_onu_budget - omci_len - guard * 2) : 64;
+	const uint16_t share = (uint16_t)((19300U - 64U) / (uint32_t)n_on);
 	int idx = 0;
 
 	for (int k = 0; k < n_on; k++) {
 		struct fttr_onu *o = &ctx->onus[online_slots[k]];
-		uint16_t s1 = cursor;
-		uint16_t e1 = (uint16_t)(s1 + omci_len);
-		cursor = (uint16_t)(e1 + guard);
+		uint16_t s1 = (uint16_t)(64U + (uint32_t)k * share);
+		uint16_t s2 = (uint16_t)(s1 + omci_len);
+		uint16_t e2 = (uint16_t)(s1 + share - FTTR_BURST_GAP - 1U);
+		uint32_t f2 = ZX201_BWM_LAST_OF_BURST;
 
-		uint16_t s2 = cursor;
-		uint16_t e2 = (uint16_t)(s2 + data_len);
-		cursor = (uint16_t)(e2 + guard);
-
-		map[idx++] = zx201_make_bwm(o->onu_id, s1, e1,
-					    ZX201_BWM_FIRST_OF_BURST |
-					    ZX201_BWM_LAST_OF_BURST |
-					    ZX201_BWM_PLOAM_EN);
-		uint32_t f2 = ZX201_BWM_FIRST_OF_BURST | ZX201_BWM_LAST_OF_BURST;
 		if (k == n_on - 1)
 			f2 |= ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP;
+		map[idx++] = zx201_make_bwm(o->onu_id, s1, (uint16_t)(s2 - 1U),
+					    ZX201_BWM_FIRST_OF_BURST |
+					    ZX201_BWM_PLOAM_EN);
 		map[idx++] = zx201_make_bwm(o->alloc_id, s2, e2, f2);
 	}
-	(void)zx201_dba_commit_bwmap(ctx, map, idx, 1);
+	(void)zx201_dba_commit_bwmap(ctx, map, idx, 0);
 }
 
 static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
@@ -705,7 +784,10 @@ static void zx201_dba_open_quiet_window(struct fttr_ctx *ctx, uint16_t alloc_id,
 	qwin[3] = zx201_make_bwm(0x00ffU, 14214, 19400,
 				 ZX201_BWM_LAST_OF_BURST | ZX201_BWM_RANG_WIN |
 				 ZX201_BWM_END_OF_FRM | ZX201_BWM_END_OF_MAP);
-	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, 16);
+	/* r23: a counted map (4 x 250us) - the chip falls back to the steady
+	 * bank (cyccon=0) by itself afterwards.
+	 */
+	(void)zx201_dba_commit_bwmap(ctx, qwin, 4, FTTR_QWIN_CYCLES);
 	/* Allow ONU random delay (0..48us) + round-trip + PLOAMu FIFO latch */
 	usleep(20000);
 }
@@ -748,17 +830,19 @@ static uint32_t zx201_calc_eqd(uint32_t info3, uint32_t info4)
 	uint32_t bit_shift = (info3 >> 13) & 0x07U;
 	uint32_t exp_start = (info4 >> 16) & 0xffffU;
 	uint32_t act_start = info4 & 0xffffU;
-	uint32_t exp_cmp = (exp_frm << 16) | exp_start;
-	uint32_t act_cmp = (act_frm << 16) | act_start;
-
-	if (exp_cmp <= act_cmp)
-		exp_frm += 16U;
-	uint32_t exp_bytes = exp_frm * 19440U + exp_start;
-	uint32_t act_bytes = act_frm * 19440U + act_start;
-	if (exp_bytes <= act_bytes)
-		return 0U;
-	uint32_t delta_bits = (exp_bytes - act_bytes) * 8U;
-	return (delta_bits > bit_shift) ? (delta_bits - bit_shift) : 0U;
+	/* r22: match receiver Teqd (trdis=2 frames) and fix frame-wrap direction.
+	 * Old code added 16 to exp_frm on wrap (wrong sign) and omitted Teqd,
+	 * so EqD wrapped to nearly a full frame and ONU bursts missed the RX slot
+	 * (PLOAMu CRC errors / FEC uncorrectable / stuck in O3).
+	 */
+	#define FTTR_FRAME_BITS (19440U * 8U)  /* 125us at 1.24416G upstream */
+	#define FTTR_TEQD_FRAMES 2U            /* must equal trdis (0x030220) */
+	if (act_frm < exp_frm)
+		act_frm += 16U;
+	exp_frm += FTTR_TEQD_FRAMES;
+	int64_t eqd = ((int64_t)exp_frm - act_frm) * FTTR_FRAME_BITS +
+		      ((int64_t)exp_start - act_start) * 8 - bit_shift;
+	return (eqd > 0) ? (uint32_t)eqd : 0U;
 }
 
 /* Returns: 1 = valid CRC-OK PLOAMu, 0 = FIFO empty, -1 = popped CRC-error entry */
@@ -844,6 +928,15 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed)
 			if (!o || o->blocked || (!ctx->cfg.auto_auth && !o->whitelisted))
 				continue;
 
+			/* Ignore re-played Serial_Number_ONU from an ONU already in
+			 * steady state; re-running O3->O4 re-sends MIB Reset and keeps
+			 * the slave from ever committing its GEM port config. */
+			if (o->online && (o->state == ONU_STATE_O5_OPERATION ||
+			                  o->state == ONU_STATE_OMCI_SYNCED)) {
+				o->last_seen_mono = mono_now;
+				continue;
+			}
+
 			o->last_seen_mono = mono_now;
 			o->state = ONU_STATE_O4_RANGING;
 			/* Send ITU-T G.984.3 Assign_ONU-ID (msg_id=0x03) 3x */
@@ -861,6 +954,14 @@ static bool zx201_drain_ploamu(struct fttr_ctx *ctx, bool *mask_changed)
 			struct fttr_onu *o = &ctx->onus[onu_id];
 			if (!o->present || o->blocked)
 				continue;
+
+			/* Ignore re-played Ranging responses from an ONU already in
+			 * steady state, for the same reason as the SN branch above. */
+			if (o->online && (o->state == ONU_STATE_O5_OPERATION ||
+			                  o->state == ONU_STATE_OMCI_SYNCED)) {
+				o->last_seen_mono = mono_now;
+				continue;
+			}
 
 			uint32_t eqd = zx201_calc_eqd(info3, info4);
 			o->eqd_bits = eqd;

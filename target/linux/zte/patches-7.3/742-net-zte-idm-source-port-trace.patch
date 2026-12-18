@@ -1,0 +1,52 @@
+From: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
+Subject: [PATCH] net: ethernet: zte: aggregate IDM RX source_port for mini-OLT
+
+Aggregate all IDM RX frames by source_port / BIT15 / BIT14 in one low
+frequency 5s dump to locate PON uplink frames without per-packet flood.
+
+--- a/drivers/net/ethernet/zte/zx279133-idm.c
++++ b/drivers/net/ethernet/zte/zx279133-idm.c
+@@ -1275,6 +1275,43 @@
+ 			prefetch(&eth->rx_page_map[zx279133_idm_rx_page_slot(key)]);
+ 		}
+ 		word1 = le32_to_cpu(READ_ONCE(desc->length_flags));
++		/* mini-OLT RX diagnostic: aggregate ALL IDM RX frames by
++		 * source_port + BIT15 (OMCI) + BIT14 (jumbo) + length, dump every
++		 * 5s and reset. Single point right after word1 latch, so it covers
++		 * every downstream branch: BIT15 OMCI hook, tun fast path, and the
++		 * normal deliver / mini-OLT / fttr split. No per-packet logging.
++		 * TPID is intentionally not read here (data not yet mapped).
++		 */
++		{
++			static atomic64_t dbg_port[64];
++			static atomic64_t dbg_bit15;
++			static atomic64_t dbg_bit14;
++			static atomic64_t dbg_total;
++			static unsigned long dbg_last;
++			unsigned int dbg_sp = (word1 >> 16) & 0x3fU;
++
++			atomic64_inc(&dbg_total);
++			atomic64_inc(&dbg_port[dbg_sp & 63U]);
++			if (word1 & BIT(15))
++				atomic64_inc(&dbg_bit15);
++			if (word1 & BIT(14))
++				atomic64_inc(&dbg_bit14);
++			if (time_after_eq(jiffies, READ_ONCE(dbg_last) + 5U * HZ)) {
++				unsigned int dbg_i;
++				WRITE_ONCE(dbg_last, jiffies);
++				pr_info("IDM_AGG total=%llu bit15=%llu bit14=%llu ports:",
++					(unsigned long long)atomic64_xchg(&dbg_total, 0),
++					(unsigned long long)atomic64_xchg(&dbg_bit15, 0),
++					(unsigned long long)atomic64_xchg(&dbg_bit14, 0));
++				for (dbg_i = 0; dbg_i < 64; dbg_i++) {
++					s64 dbg_v = atomic64_xchg(&dbg_port[dbg_i], 0);
++					if (dbg_v)
++						pr_cont(" %u=%lld", dbg_i, dbg_v);
++				}
++				pr_cont("\n");
++			}
++		}
++
+ 		len = word1 & GENMASK(13, 0);
+ 		if (unlikely(!valid_dma)) {
+ 			u64_stats_inc(&stats->rx_invalid_dma);

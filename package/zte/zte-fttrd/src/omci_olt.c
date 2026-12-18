@@ -13,15 +13,18 @@
 
 #include "zte_fttrd.h"
 
-/* ZX279201 0x050005 hardware OMCI Ethernet frame layout:
- * [0..5] DA | [6..11] SA | [12..13] 0x0701 | [14..15] gemport | [16..17] 0x88b5 | [18..65] 48B Baseline OMCI
+/* ZX279201 stock-format OMCI frame (112B), verified against G1612-C:
+ * PDU starts at offset 64; the first 64B are a minimum Ethernet frame
+ * (DA/SA/0x0701/gem/0x0800 + 46B pad). The 66B variant has PDU at
+ * offset 18 and is NOT recognized by the slave OMCI layer.
  */
 struct zx201_omci_frame {
 	uint8_t da[6];
 	uint8_t sa[6];
 	uint16_t tpid_be;
 	uint16_t gem_be;
-	uint16_t etype_be;
+	uint16_t f10_be;
+	uint8_t pad[46];
 	uint16_t tc_id_be;
 	uint8_t msg_type;
 	uint8_t dev_id;
@@ -93,17 +96,19 @@ static int omci_send_pdu(struct fttr_ctx *ctx, uint16_t gem, uint8_t msg_type,
 			 const uint8_t content[32])
 {
 	struct zx201_omci_frame f;
-	static const uint8_t peer_mac[6] = { 0x02, 0x00, 0x5a, 0x54, 0x45, 0x01 };
+	static const uint8_t stock_da[6] = { 0x00, 0xd0, 0xd0, 0xff, 0xff, 0xff };
+	static const uint8_t stock_sa[6] = { 0x00, 0xd0, 0xd0, 0xff, 0xff, 0xfe };
 
 	if (ctx->omci_sock < 0)
 		return -EBADF;
 
 	memset(&f, 0, sizeof(f));
-	memcpy(f.da, peer_mac, 6);
-	memcpy(f.sa, ctx->host_mac, 6);
+	memcpy(f.da, stock_da, 6);
+	memcpy(f.sa, stock_sa, 6);
 	f.tpid_be = htons(0x0701U);
 	f.gem_be = htons(gem);
-	f.etype_be = htons(0x88b5U);
+	f.f10_be = htons(0x0800U);
+	memset(f.pad, 0, sizeof(f.pad));
 	f.tc_id_be = htons(++ctx->omci_tid_seq | 0x8000U);
 	f.msg_type = msg_type; /* AR=1 | action */
 	f.dev_id = 0x0aU;      /* ITU-T G.988 Baseline OMCI */
@@ -117,17 +122,59 @@ static int omci_send_pdu(struct fttr_ctx *ctx, uint16_t gem, uint8_t msg_type,
 	return send(ctx->omci_sock, &f, sizeof(f), 0) < 0 ? -errno : 0;
 }
 
+/* Upstream Heroicus ZWRT mini-OLT gates service GEM/TCONT creation on LOID
+ * authentication. Probe the two credential MEs once at provision time:
+ *   CTC 65530: LOID attr2  (mask 0x4000), status attr4  (mask 0x1000)
+ *   ITU 256  : LOID attr10 (mask 0x0040), status attr12 (mask 0x0010)
+ * We send both Get and status=1 Set fire-and-forget; unsupported/extra MEs
+ * simply answer with an error and are ignored by the existing RX path.
+ */
+static void omci_send_loid_auth_probe(struct fttr_ctx *ctx, struct fttr_onu *onu)
+{
+	uint8_t c[32];
+
+	/* Get LOID: CTC 65530 attr2 */
+	memset(c, 0, sizeof(c));
+	c[0] = 0x40U;
+	(void)omci_send_pdu(ctx, onu->omci_gem, 0x49U, 65530U, 0U, c);
+
+	/* Get LOID: ITU-T ONU-G 256 attr10 */
+	memset(c, 0, sizeof(c));
+	c[1] = 0x40U;
+	(void)omci_send_pdu(ctx, onu->omci_gem, 0x49U, 256U, 0U, c);
+
+	/* Set auth status=1: CTC 65530 attr4 */
+	memset(c, 0, sizeof(c));
+	c[0] = 0x10U;
+	c[2] = 0x01U;
+	(void)omci_send_pdu(ctx, onu->omci_gem, 0x48U, 65530U, 0U, c);
+
+	/* Set auth status=1: ITU-T ONU-G 256 attr12 */
+	memset(c, 0, sizeof(c));
+	c[1] = 0x10U;
+	c[2] = 0x01U;
+	(void)omci_send_pdu(ctx, onu->omci_gem, 0x48U, 256U, 0U, c);
+}
+
 int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 {
 	uint8_t c[32];
 
-	/* 1. MIB Reset (ME 2, action 22 = 0x56 with AR=1) */
-	memset(c, 0, sizeof(c));
-	(void)omci_send_pdu(ctx, onu->omci_gem, 0x56U, 2U, 0U, c);
+	/* 0. Upstream-style LOID authentication probe (before MIB Reset) */
+	omci_send_loid_auth_probe(ctx, onu);
 
-	/* 2. Bind T-CONT (ME 262, Set = 0x48) -> Alloc-ID = 0x100 + onu_id */
+	/* 1. MIB Reset (ME 2, action 15 = 0x4f with AR=1).
+	 * 0x56 (action 22) is wrong; per fxfall/ZWRT#304 the slave ignores it. */
 	memset(c, 0, sizeof(c));
-	c[0] = 0xc0U; /* attr mask: Alloc-ID */
+	(void)omci_send_pdu(ctx, onu->omci_gem, 0x4fU, 2U, 0U, c);
+
+	/* 2. Set T-CONT (ME 262) alloc-ID. TCONT entities are pre-created by the
+	 * ONU at 0x8000..0x800f (see pbs05/ponwrt OMCI stack); attr1 = Alloc-ID,
+	 * attribute mask bit15 = 0x80 in the high byte (G.988 attribute_bit()).
+	 * Old mask 0xc0 selected attr 10/9 -> RESULT_ATTRIBUTE_FAILED, so the
+	 * alloc-ID was never programmed and no data path could be built. */
+	memset(c, 0, sizeof(c));
+	c[0] = 0x80U; /* attribute mask: bit15 -> attr1 Alloc-ID */
 	c[2] = (uint8_t)(onu->alloc_id >> 8);
 	c[3] = (uint8_t)onu->alloc_id;
 	(void)omci_send_pdu(ctx, onu->omci_gem, 0x48U, 262U, 0x8001U, c);
@@ -137,7 +184,7 @@ int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	c[0] = (uint8_t)(onu->data_gem >> 8);
 	c[1] = (uint8_t)onu->data_gem;
 	c[2] = 0x80U;
-	c[3] = 0x01U; /* T-CONT ptr */
+	c[3] = 0x01U; /* T-CONT ptr = 0x8001 (ONU pre-created TCONT entity) */
 	c[4] = 0x03U; /* Bidirectional */
 	(void)omci_send_pdu(ctx, onu->omci_gem, 0x44U, 268U, onu->data_gem, c);
 
@@ -193,7 +240,7 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 
 		uint16_t gem = ntohs(f.gem_be);
 		uint16_t tpid = ntohs(f.tpid_be);
-		uint16_t etype = ntohs(f.etype_be);
+		uint16_t f10 = ntohs(f.f10_be);
 		uint32_t trailer = ntohl(f.trailer_len_be);
 		uint32_t crc_calc = omci_crc32_mpeg2((const uint8_t *)&f.tc_id_be, 44);
 		uint32_t crc_rx = ntohl(f.crc32_be);
@@ -203,14 +250,21 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 		int dbg = (getenv("ZTE_OMCI_DEBUG") != NULL);
 		if (dbg)
 			fprintf(stderr,
-				"OMCI_RX n=%zd tpid=%04x gem=%04x etype=%04x dev=%02x "
+				"OMCI_RX n=%zd tpid=%04x gem=%04x f10=%04x dev=%02x "
 				"trailer=%08x msg=%02x act=%u class=%u inst=%04x "
 				"crc_calc=%08x crc_rx=%08x crc_ok=%d\n",
-				n, tpid, gem, etype, f.dev_id, trailer, f.msg_type, action,
+				n, tpid, gem, f10, f.dev_id, trailer, f.msg_type, action,
 				me_class, ntohs(f.me_inst_be), crc_calc, crc_rx,
 				crc_calc == crc_rx);
+		if (dbg && (me_class == 65530U || me_class == 256U))
+			fprintf(stderr,
+				"OMCI_RX LOID class=%u msg=%02x content=%02x%02x%02x%02x "
+				"%02x%02x%02x%02x\n",
+				me_class, f.msg_type,
+				f.content[0], f.content[1], f.content[2], f.content[3],
+				f.content[4], f.content[5], f.content[6], f.content[7]);
 
-		if (tpid != 0x0701U || etype != 0x88b5U ||
+		if (tpid != 0x0701U || f10 != 0x0800U ||
 		    f.dev_id != 0x0aU || trailer != 0x00000028U)
 			continue;
 		if (crc_calc != crc_rx)

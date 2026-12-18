@@ -81,6 +81,7 @@
 #define ZX201_REG_URSM_IND_STA		0x040006U /* ursm_ind_sta: BIT0=done */
 #define ZX201_REG_URSM_IND_DATA0	0x040007U /* ursm_ind_data0 */
 #define ZX201_REG_RSMCON_0		0x040009U /* rsmcon_0: BIT4=omci_crc_en0,BIT0=rsm_en0 */
+#define ZX201_REG_MOPC_EN		0x040313U /* BIT0=1: pass reassembled upstream OMCI/Ethernet to SoC (#304) */
 #define ZX201_REG_OMCI_CFG_DAH		0x050002U /* mod=1 raw=0x408 */
 #define ZX201_REG_OMCI_CFG_DAL_SAH	0x050003U /* mod=1 raw=0x40c */
 #define ZX201_REG_OMCI_CFG_SAL		0x050004U /* mod=1 raw=0x410 */
