@@ -5,6 +5,8 @@
 . /lib/functions/uci-defaults.sh
 . /lib/functions/system.sh
 
+NPPT_DT="/proc/device-tree/soc/ethernet@19000000"
+
 dt_read_label() {
 	local node="$1"
 	local fallback="$2"
@@ -17,6 +19,21 @@ dt_read_label() {
 board_config_update
 
 case "$(board_name)" in
+zte,g100)
+	# 21-bit 74HC595 front-panel shift register (leds-zx279133-sr):
+	# power / system_green / wlan / usb default triggers come from DT
+	# linux,default-trigger; red:los and green:pon are owned by zte-pond
+	# from hardware rx_los, so no board-specific user-space LED daemon.
+	for idx in 1 2 3 4; do
+		port="lan$idx"
+		ucidef_set_led_netdev "g100_lan$idx" "LAN$idx" "g100:lan$idx" \
+			"$port" "link tx rx"
+	done
+	# Follow the DT label of the SFP / 2.5G shared XMAC1 netdev
+	# (currently "lan5", may become "eth0" with SFP+ driver alignment).
+	sfp_dev="$(dt_read_label "$NPPT_DT" "eth0")"
+	ucidef_set_led_netdev "g100_sfp" "SFP" "g100:sfp" "$sfp_dev" "link"
+	;;
 zte,zx279133-sr1010|zte,zx279133-sr1010-max)
 	# The body light (sr1010:white / sr1010:red) is driven by sr1010-netled: white
 	# while the WAN has working internet, red otherwise.

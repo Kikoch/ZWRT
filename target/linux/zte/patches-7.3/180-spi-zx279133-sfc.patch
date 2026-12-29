@@ -127,7 +127,7 @@ Subject: [PATCH] spi: add ZX279133 flash controller
  obj-$(CONFIG_SPI_AMD)			+= spi-amd.o spi-amd-pci.o
 --- /dev/null
 +++ b/drivers/spi/spi-zx279133-sfc.c
-@@ -0,0 +1,564 @@
+@@ -0,0 +1,614 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/bitfield.h>
@@ -181,6 +181,38 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +#define ZX_SFC_CFG_DEFAULT		0x0001c440
 +#define ZX_SFC_TIMEOUT_US		100000
 +#define ZX_SFC_DONE_TIMEOUT_MS		1000
++
++/*
++ * On SPI-NAND boot some boards (e.g. ZTE ZXHN G100) share p3-9/p3-11
++ * between spifc and an external GPIO-driven peripheral. Serialize the
++ * optional "gpio-borrow" pinctrl state switch with SPI-NAND transfers so
++ * the borrowed pads cannot be toggled mid-operation.
++ */
++static DEFINE_MUTEX(zx_sfc_gpio_mutex);
++static struct pinctrl *zx_sfc_pinctrl;
++static struct pinctrl_state *zx_sfc_active_state;
++static struct pinctrl_state *zx_sfc_gpio_state;
++
++void zx_sfc_pinmux_lock(bool borrow)
++{
++	struct pinctrl_state *state;
++
++	mutex_lock(&zx_sfc_gpio_mutex);
++	if (!zx_sfc_pinctrl)
++		return;
++	state = borrow ? zx_sfc_gpio_state : zx_sfc_active_state;
++	if (!IS_ERR(state))
++		(void)pinctrl_select_state(zx_sfc_pinctrl, state);
++}
++EXPORT_SYMBOL_GPL(zx_sfc_pinmux_lock);
++
++void zx_sfc_pinmux_unlock(void)
++{
++	if (zx_sfc_pinctrl && !IS_ERR(zx_sfc_active_state))
++		(void)pinctrl_select_state(zx_sfc_pinctrl, zx_sfc_active_state);
++	mutex_unlock(&zx_sfc_gpio_mutex);
++}
++EXPORT_SYMBOL_GPL(zx_sfc_pinmux_unlock);
 +
 +struct zx279133_sfc {
 +	struct device *dev;
@@ -402,6 +434,7 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +		return -EOPNOTSUPP;
 +
 +	mutex_lock(&sfc->lock);
++	zx_sfc_pinmux_lock(false);
 +	ret = zx_sfc_wait_idle(sfc);
 +	if (ret) {
 +		int stop_ret = zx_sfc_stop(sfc);
@@ -478,6 +511,7 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +		ret = zx_sfc_status_error(sfc);
 +
 +out_unlock:
++	zx_sfc_pinmux_unlock();
 +	mutex_unlock(&sfc->lock);
 +	return ret;
 +}
@@ -576,12 +610,17 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +					     "failed to get pinctrl\n");
 +	} else {
 +		active_state = pinctrl_lookup_state(pinctrl, "active");
++		if (IS_ERR(active_state))
++			active_state = pinctrl_lookup_state(pinctrl, "default");
 +		if (!IS_ERR(active_state)) {
 +			ret = pinctrl_select_state(pinctrl, active_state);
 +			if (ret)
 +				return dev_err_probe(dev, ret,
 +						     "failed to select active pinctrl state\n");
 +		}
++		zx_sfc_pinctrl = pinctrl;
++		zx_sfc_active_state = active_state;
++		zx_sfc_gpio_state = pinctrl_lookup_state(pinctrl, "gpio-borrow");
 +	}
 +
 +	ctlr = devm_spi_alloc_host(dev, sizeof(*sfc));
@@ -675,6 +714,16 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +	return 0;
 +}
 +
++static void zx_sfc_remove(struct platform_device *pdev)
++{
++	/* Always restore the active mux before dropping the pinctrl reference. */
++	zx_sfc_pinmux_lock(false);
++	zx_sfc_pinmux_unlock();
++	zx_sfc_pinctrl = NULL;
++	zx_sfc_active_state = NULL;
++	zx_sfc_gpio_state = NULL;
++}
++
 +static const struct of_device_id zx_sfc_of_match[] = {
 +	{ .compatible = "zte,zx279133-sfc" },
 +	{ }
@@ -683,6 +732,7 @@ Subject: [PATCH] spi: add ZX279133 flash controller
 +
 +static struct platform_driver zx_sfc_driver = {
 +	.probe = zx_sfc_probe,
++	.remove = zx_sfc_remove,
 +	.driver = {
 +		.name = "zx279133-sfc",
 +		.of_match_table = zx_sfc_of_match,

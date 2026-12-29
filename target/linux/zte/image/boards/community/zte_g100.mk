@@ -13,6 +13,9 @@
 #    HD3SS3212 mux SEL=HIGH; shared lane with RTL8221B MDIO0 C45 PHY 1).
 #  - Upstream 10G XG-PON1 / Combo PON (Semtech GN28L96 on V1.0, GN28L95 on V1.1)
 #    on hardware I2C0 (p0-7/p0-8) and dual USB 3.0 xHCI.
+#  - 21-bit 74HC595 front-panel shift-register LEDs (vid=121 21-bit OEM map)
+#    driven by board-agnostic kmod-leds-zx279133-sr via DT "panel-leds";
+#    red:los / green:pon owned by zte-pond from hardware rx_los / ONU state.
 #  - Flash persistence & hands-off cold boot verified on live G100 hardware
 #    via zwrt-uboot (4K-page / 256K-PEB SPI-NAND).
 
@@ -30,6 +33,7 @@ define Device/zte_g100
   KERNEL_INITRAMFS = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
   KERNEL = kernel-bin | gzip | fit-64bit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
   DEVICE_PACKAGES += \
+	kmod-leds-zx279133-sr \
 	kmod-mt7915e \
 	kmod-mt7916-firmware \
 	wpad-openssl \
